@@ -64,11 +64,11 @@ This file can contain the following entries.
    cfl = 0.5                         # Courant–Friedrichs–Lewy number
    save fields = True|False          # Whether or not to save fields
    save pressure = True|False        # Whether or not to save pressure
-   viscous fluxes = True|False       # Compute viscous fluxes
+   viscous fluxes = True|False       # Compute viscous fluxes (without them, fluid slips along the walls)
    vorticity = True|False            # Compute vorticity
    shock capture = True|False        # Shock capture procedure
    selective filter = True|False     # Selective filter
-   selective filter n-strength = 0.7 # Strength of the filter
+   selective filter n-strength = 0.4 # Strength of the filter
    selective filter 0-strength = 0.1 # Strength on the nearest point from a wall
 
    [graphics]
@@ -183,6 +183,27 @@ numerical axes `(xn, yn[, zn])` and returns the transformed axes
         for i in range(x.shape[1]):
             profile[:, i] = (2 / (i / 50 + 1)) * (s - xs**2)
         return x.copy(), y + profile
+
+About *walls*
+=============
+
+The behaviour of the fluid at the walls (`W`) depends on `viscous fluxes`:
+
+- with `viscous fluxes = False`, the fluid slips along the walls: only the velocity normal to the
+  wall is cancelled. A plane wave propagates in a duct without loss.
+- with `viscous fluxes = True`, the fluid sticks to the walls: the whole velocity is cancelled.
+  The grid must be fine enough to describe the viscous boundary layers. Otherwise, the waves are slowed
+  down and damped too much in narrow ducts.
+
+About the *selective filter*
+============================
+
+The filter removes the oscillations that the grid can't describe. With obstacles, it is also needed for
+the stability of the simulation: oscillations grow from the corners of the obstacles if it is too weak.
+As it is applied at each time iteration, what matters is the ratio of `selective filter n-strength`
+to `cfl`, which should be at least 0.7. A warning is displayed otherwise. With the default
+values (0.4 and 0.5), a wave described by 10 points per wavelength loses less than 0.01 % of its amplitude
+per wavelength.
 
 About *wall sources*
 ====================

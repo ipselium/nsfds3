@@ -128,7 +128,7 @@ class Solver:
     """Helper class used by CfgSetup to setup solver options."""
 
     def __init__(self, vsc=True, cpt=True, vrt=True, flt=True,
-                 xnu_n=0.2, xnu_0=0.01, nt=50, ns=10, cfl=0.5,
+                 xnu_n=0.4, xnu_0=0.01, nt=50, ns=10, cfl=0.5,
                  save=True, save_p=True, nan_check=False, resume=False, timings=False):
 
         self.vsc = vsc
@@ -703,7 +703,7 @@ class CfgSetup:
         vorticity                   -> self.sol.vrt = True
         shock capture               -> self.sol.cpt = True
         selective filter            -> self.sol.flt = True
-        selective filter n-strength -> self.sol.xnu_n = 0.2
+        selective filter n-strength -> self.sol.xnu_n = 0.4
         selective filter 0-strength -> self.sol.xnu_0 = 0.01
         nt                          -> self.sol.nt = 50
         ns                          -> self.sol.ns = 10
@@ -982,7 +982,7 @@ class CfgSetup:
                           cpt=CFG_SOL.getboolean('shock capture', True),
                           vrt=CFG_SOL.getboolean('vorticity', True),
                           flt=CFG_SOL.getboolean('selective filter', True),
-                          xnu_n=CFG_SOL.getfloat('selective filter n-strength', 0.2),
+                          xnu_n=CFG_SOL.getfloat('selective filter n-strength', 0.4),
                           xnu_0=CFG_SOL.getfloat('selective filter 0-strength', 0.01),
                           nt=CFG_SOL.getint('nt', 50),
                           ns=CFG_SOL.getint('ns', 10),

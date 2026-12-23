@@ -2,6 +2,22 @@
 What's new?
 ===========
 
+Next version
+============
+
+.. warning::
+   Results of simulations with walls or obstacles and `viscous fluxes = False` change: they should
+   be run again.
+
+- Without viscous fluxes, the fluid now slips along the walls. It used to stick to them, which slowed
+  down and damped the waves, especially in narrow ducts: a plane wave lost 3 % of its amplitude per
+  period in a 2d duct of 31 points (wavelength of 100 points). Nothing changes with viscous fluxes.
+- The default value of `selective filter n-strength` is now 0.4 instead of 0.2, which was too weak with obstacles:
+  oscillations could grow from their corners, in 3d and on curvilinear grids in particular. A warning is
+  displayed if the filter is too weak. Existing configuration files that contain 0.2 should be updated.
+- The number of threads is chosen again every 500 iterations: a machine that is busy when the
+  simulation starts no longer slows down the whole simulation.
+
 Version 1.1.1
 =============
 

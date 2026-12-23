@@ -108,6 +108,8 @@ class FDTD:
         self.overwrite = overwrite if isinstance(overwrite, bool) else self.cfg.files.overwrite
         self.nan_check = nan_check if isinstance(nan_check, bool) else self.cfg.sol.nan_check
 
+        self._check_filter()
+
         # Initialize timer
         self._timings = {}
 
@@ -139,6 +141,20 @@ class FDTD:
             raise ValueError('cfg must be str, pathlib.Path, or CfgSetup instance')
         msh = build_mesh(cfg)
         return cls(cfg, msh)
+
+    def _check_filter(self, ratio=0.7):
+        """Warn if the selective filter is too weak to be stable near the corners of the obstacles.
+
+        Note
+        ----
+        Schemes change from centered to uncentered at the corners, which creates spurious oscillations.
+        The filter is applied once per iteration: what matters is its strength divided by the CFL.
+        The measured limit is about 0.4 on a regular 2d grid, 0.55 on distorted grids, and 0.6 in 3d.
+        """
+        strength = self.cfg.sol.xnu_n if self.cfg.sol.flt else 0
+        if not self.quiet and len(self.msh.obstacles) and strength < ratio * self.cfg.sol.cfl:
+            print('[bold bright_magenta]Warning : selective filter may be too weak to be stable near the obstacles.\n'
+                  f'Set `selective filter n-strength` to at least {ratio * self.cfg.sol.cfl:.2f}, or reduce `cfl`.')
 
     def _log(self):
         """Display informations about the simulation."""

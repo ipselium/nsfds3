@@ -159,6 +159,114 @@ class Periodic(unittest.TestCase):
                         self.assertLess(diff.max(), eps)
 
 
+class SlipWalls(unittest.TestCase):
+    """Without viscous fluxes, fluid must slip along the walls."""
+
+    def solve(self, msh, p, viscous=False, n=150):
+        cfg = simple_cfg(msh.shape, msh.bc, solver=f'viscous fluxes={viscous}\n')
+        solver = cFdtd(cfg, msh, Fields(p=np.ascontiguousarray(p)))
+        advance(solver, cfg, n)
+        return solver
+
+    def test_plane_wave(self):
+        """Walls parallel to the propagation must have no effect."""
+        for ndim, axis in ((2, 0), (2, 1), (3, 0), (3, 1), (3, 2)):
+            shape = tuple(50 if i == axis else 15 for i in range(ndim))
+            x = np.arange(50).reshape([-1 if i == axis else 1 for i in range(ndim)])
+            p0 = 10 * np.cos(2 * np.pi * x / 50) * np.ones(shape)
+            out = {}
+            for name, bc, viscous in (('ref', 'PP', False), ('slip', 'WW', False), ('stick', 'WW', True)):
+                bc = ''.join('PP' if i == axis else bc for i in range(ndim))
+                out[name] = acoustic_pressure(self.solve(CartesianGrid(shape, steps=(1., ) * ndim, bc=bc), p0, viscous))
+            with self.subTest(ndim=ndim, axis=axis):
+                self.assertGreater(abs(out['ref']).max(), 1)
+                self.assertLess(abs(out['slip'] - out['ref']).max(), 1e-3)
+                self.assertGreater(abs(out['stick'] - out['ref']).max(), 0.5)
+
+    def test_obstacles(self):
+        shape = 50, 45
+        obs = [Obstacle((0, y), (50, 15), env=shape, bc='WWWW') for y in (0, 30)]
+        msh = CartesianGrid(shape, steps=(1., 1.), bc='PPWW', obstacles=obs)
+        p = acoustic_pressure(self.solve(msh, 10 * np.cos(2 * np.pi * np.arange(50) / 50)[:, None] * np.ones(shape)))
+        self.assertGreater(abs(p[:, 14:31]).max(), 1)
+        self.assertLess(np.ptp(p[:, 14:31], axis=1).max(), 1e-3)
+
+    def test_curvilinear(self):
+        """The same box, rotated, must give the same solution, without flow through the walls."""
+        c, s = np.cos(0.5), np.sin(0.5)
+        for shape in ((41, 35), (31, 27, 25)):
+            ndim = len(shape)
+            args = shape, (1., ) * ndim
+            crt = CartesianGrid(*args, bc='WW' * ndim)
+            crv = CurvilinearGrid(*args, bc='WW' * ndim, curvfunc=lambda x, y, *z: (c * x - s * y, s * x + c * y, *z))
+            x = np.meshgrid(*[np.arange(n) - n // 3 for n in shape], indexing='ij')
+            p0 = 100 * np.exp(-sum(xi ** 2 for xi in x) / 10)
+            ref, rot = self.solve(crt, p0, n=80), self.solve(crv, p0, n=80)
+            u, v = np.array(rot.ru), np.array(rot.rv)
+            with self.subTest(ndim=ndim):
+                self.assertLess(abs(acoustic_pressure(rot) - acoustic_pressure(ref)).max(), 1e-6 * 100)
+                self.assertLess(abs(c * u + s * v - np.array(ref.ru)).max(), 1e-6)
+                self.assertLess(abs(c * v - s * u - np.array(ref.rv)).max(), 1e-6)
+                self.assertGreater(abs(np.array(ref.ru)[:, 0]).max(), 1e-3)
+                ref.efluxes_integrate()     # Filters are applied after the walls
+                self.assertEqual(abs(np.array(ref.rv)[:, 0]).max(), 0)
+
+    def test_sheared_edges(self):
+        """Walls that are not orthogonal : fluid can only flow along their common edge."""
+        shape = 27, 25, 23
+        msh = CurvilinearGrid(shape, (1., ) * 3, bc='WWWWWW', curvfunc=lambda x, y, z: (x + 0.4 * y, y + 0.2 * z, z))
+        x = np.meshgrid(*[np.arange(n) - n // 3 for n in shape], indexing='ij')
+        fld = self.solve(msh, 100 * np.exp(-sum(xi ** 2 for xi in x) / 10), n=60)
+        self.assertLess(abs(acoustic_pressure(fld)).max(), 100)
+        fld.efluxes_integrate()     # Filters are applied after the walls
+        u = np.array([fld.ru, fld.rv, fld.rw])
+        self.assertGreater(abs(u[:, 0, 0]).max(), 1e-4)
+        for normal, face in (((msh.dx_du, msh.dx_dv, msh.dx_dw), np.s_[0]), ((msh.dy_du, msh.dy_dv, msh.dy_dw), np.s_[:, 0]),
+                             ((msh.dz_du, msh.dz_dv, msh.dz_dw), np.s_[:, :, 0])):
+            self.assertLess(abs(sum(n[face] * ui[face] for n, ui in zip(normal, u))).max(), 1e-12)
+
+
+class ObstacleStability(unittest.TestCase):
+    """With the default filter, nothing must grow from the corners of the obstacles."""
+
+    options = 'shock capture=False\nvorticity=False\n'
+
+    def check(self, shape, grid=CartesianGrid, n=600, **kwargs):
+        ndim = len(shape)
+        bc = 'WW' * ndim
+        # Uncentered schemes need 11 points between the obstacle and the bounds
+        obs = [Obstacle((12, ) * ndim, tuple(s - 24 for s in shape), env=shape, bc=bc)]
+        msh = grid(shape, steps=(1., ) * ndim, bc=bc, obstacles=obs, **kwargs)
+        x = np.meshgrid(*[np.arange(s) - 6 for s in shape], indexing='ij')
+        p0 = np.ascontiguousarray(np.exp(-sum(xi ** 2 for xi in x) / 20))
+        for viscous in (True, False):
+            cfg = simple_cfg(shape, bc, solver=f'viscous fluxes={viscous}\n{self.options}')
+            solver = cFdtd(cfg, msh, Fields(p=p0))
+            advance(solver, cfg, n)
+            with self.subTest(viscous=viscous):
+                self.assertLess(abs(acoustic_pressure(solver)).max(), 1)
+
+    def test_2d(self):
+        self.check((60, 55))
+
+    def test_2d_curvilinear(self):
+        self.check((60, 55), CurvilinearGrid, curvfunc=lambda x, y: (x.copy(), y + 0.5 * x))
+
+    def test_3d(self):
+        self.check((34, 33, 32))
+
+    def test_warning(self):
+        obs = [Obstacle((20, 20), (12, 12), env=(60, 60), bc='WWWW')]
+        for nu, cfl, obstacles, expected in ((0.2, 0.5, obs, True), (0.2, 0.25, obs, False), (0.2, 0.5, [], False), (0.4, 0.5, obs, False)):
+            cfg = simple_cfg((60, 60), 'WWWW', solver=f'selective filter n-strength={nu}\ncfl={cfl}\n')
+            msh = CartesianGrid((60, 60), steps=(1., 1.), bc='WWWW', obstacles=obstacles)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                FDTD(cfg, msh, ics=Fields(), quiet=False, overwrite=True)
+            with self.subTest(nu=nu, cfl=cfl):
+                self.assertEqual('too weak' in out.getvalue(), expected)
+
+
 class Absorbing(unittest.TestCase):
     """Absorbing zones must be the same on both sides, and must absorb."""
 
