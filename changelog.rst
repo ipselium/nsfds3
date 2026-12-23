@@ -2,6 +2,15 @@ Changelog
 =========
 
 
+Next version (not released yet)
+-------------------------------
+
+Changes
+~~~~~~~
+- New option selective filter low-dissipation: alternative coefficients at the first point off the
+  boundaries, more accurate in viscous boundary layers. The default filter does not change.
+
+
 1.2.1 (2026-12-23)
 ------------------
 

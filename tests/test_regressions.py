@@ -234,7 +234,7 @@ class ObstacleStability(unittest.TestCase):
 
     options = 'shock capture=False\nvorticity=False\n'
 
-    def check(self, shape, grid=CartesianGrid, n=600, **kwargs):
+    def check(self, shape, grid=CartesianGrid, n=600, options='', **kwargs):
         ndim = len(shape)
         bc = 'WW' * ndim
         # Uncentered schemes need 11 points between the obstacle and the bounds
@@ -243,7 +243,7 @@ class ObstacleStability(unittest.TestCase):
         x = np.meshgrid(*[np.arange(s) - 6 for s in shape], indexing='ij')
         p0 = np.ascontiguousarray(np.exp(-sum(xi ** 2 for xi in x) / 20))
         for viscous in (True, False):
-            cfg = simple_cfg(shape, bc, solver=f'viscous fluxes={viscous}\n{self.options}')
+            cfg = simple_cfg(shape, bc, solver=f'viscous fluxes={viscous}\n{self.options}{options}')
             solver = cFdtd(cfg, msh, Fields(p=p0))
             advance(solver, cfg, n)
             with self.subTest(viscous=viscous):
@@ -258,6 +258,12 @@ class ObstacleStability(unittest.TestCase):
     def test_3d(self):
         self.check((34, 33, 32))
 
+    def test_low_dissipation(self):
+        options = 'selective filter low-dissipation=True\n'
+        self.check((60, 55), options=options)
+        self.check((60, 55), CurvilinearGrid, options=options, curvfunc=lambda x, y: (x.copy(), y + 0.5 * x))
+        self.check((34, 33, 32), options=options)
+
     def test_warning(self):
         obs = [Obstacle((20, 20), (12, 12), env=(60, 60), bc='WWWW')]
         for nu, cfl, obstacles, expected in ((0.2, 0.5, obs, True), (0.2, 0.25, obs, False), (0.2, 0.5, [], False), (0.4, 0.5, obs, False)):
@@ -268,6 +274,39 @@ class ObstacleStability(unittest.TestCase):
                 FDTD(cfg, msh, ics=Fields(), quiet=False, overwrite=True)
             with self.subTest(nu=nu, cfl=cfl):
                 self.assertEqual('too weak' in out.getvalue(), expected)
+
+
+class LowDissipationFilter(unittest.TestCase):
+    """Option `selective filter low-dissipation`."""
+
+    def filtered(self, shape, axis, option):
+        """Filter a parabola following axis, and return its variation."""
+        bc = 'WW' * len(shape)
+        cfg = simple_cfg(shape, bc, solver=f'viscous fluxes=False\nselective filter 0-strength=0.\n{option}')
+        solver = cFdtd(cfg, CartesianGrid(shape, steps=(1., ) * len(shape), bc=bc), Fields())
+        x = np.arange(shape[axis]).reshape([-1 if i == axis else 1 for i in range(len(shape))])
+        field = np.broadcast_to(1 + 0.01 * x ** 2, shape)
+        np.asarray(solver.re)[...] = field
+        solver.sf_apply()
+        return np.moveaxis(np.asarray(solver.re) - field, axis, 0)
+
+    def test_parabola(self):
+        """The published filter diffuses a parabola at the first point off a wall. The alternative must not."""
+        for shape in ((24, 26), (24, 25, 26)):
+            for axis in range(len(shape)):
+                with self.subTest(shape=shape, axis=axis):
+                    default = self.filtered(shape, axis, '')
+                    np.testing.assert_allclose(default[[1, -2]], 0.4 * 0.0789 * 0.01, rtol=1e-2)
+                    low = self.filtered(shape, axis, 'selective filter low-dissipation=True\n')
+                    self.assertLess(abs(low[[1, -2]]).max(), 1e-12)
+                    np.testing.assert_array_equal(low[2:-2], default[2:-2])
+
+    def test_configuration(self):
+        for option, expected in (('', False), ('selective filter low-dissipation=True\n', True)):
+            cfg = simple_cfg((64, 64), 'WWWW', solver=option)
+            cfg.write(cfg.path / 'copy.conf')
+            for c in (cfg, CfgSetup(cfg.path / 'copy.conf')):
+                self.assertIs(c.sol.flt_ld, expected)
 
 
 class NarrowGaps(unittest.TestCase):
@@ -852,7 +891,7 @@ class ClosedGrid(unittest.TestCase):
 class ClassicalFlows(unittest.TestCase):
     """Examples of docs/source/examples/flows."""
 
-    def simulate(self, name, nt=None, prepare=None):
+    def simulate(self, name, nt=None, prepare=None, options=None):
         import runpy
         source = pathlib.Path(__file__).parent.parent / 'docs' / 'source' / 'examples' / 'flows'
         path = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name))
@@ -860,6 +899,8 @@ class ClassicalFlows(unittest.TestCase):
         text = (source / f'{name}.conf').read_text()
         if nt:
             text = re.sub(r'(?m)^nt = .*$', f'nt = {nt}', text)
+        for key, value in (options or {}).items():
+            text = re.sub(rf'(?m)^{key} = .*\n', '', text).replace('[solver]\n', f'[solver]\n{key} = {value}\n')
         (path / f'{name}.conf').write_text(text)
         script = runpy.run_path(str(path / 'flows.py'))
         if prepare:
@@ -873,6 +914,26 @@ class ClassicalFlows(unittest.TestCase):
                                 ('kelvin_helmholtz', 1800, 0.04)):
             with self.subTest(name=name):
                 self.assertLess(self.simulate(name, nt).error(), limit)
+
+    def test_low_dissipation_filter(self):
+        """With the default strength, boundary layers must be more accurate than with the published filter.
+        The difference to the theory depends on the phase of the flow : compare its largest value over time."""
+        errors = []
+
+        def prepare(script):
+            frame = script['Flow'].frame
+            script['Flow'].frame = lambda flow: errors.append(flow.error()) or frame(flow)
+
+        for name, limit in (('womersley', 0.003), ('oscillating_plate', 0.002)):
+            largest = []
+            for option in (False, True):
+                errors.clear()
+                self.simulate(name, 2000, prepare, {'selective filter n-strength': 0.4, 'selective filter low-dissipation': option})
+                largest.append(max(errors))
+            with self.subTest(name=name):
+                self.assertGreater(len(errors), 10)
+                self.assertLess(largest[1], limit)
+                self.assertLess(largest[1], largest[0] / 3)
 
     def test_taylor_couette(self):
         """The steady flow is reached too late : start from it, and check that it remains."""

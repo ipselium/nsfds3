@@ -129,10 +129,12 @@ class Solver:
 
     def __init__(self, vsc=True, cpt=True, vrt=True, flt=True,
                  xnu_n=0.4, xnu_0=0.01, nt=50, ns=10, cfl=0.5,
-                 save=True, save_p=True, nan_check=False, resume=False, timings=False, iso=False):
+                 save=True, save_p=True, nan_check=False, resume=False, timings=False, iso=False,
+                 flt_ld=False):
 
         self.vsc = vsc
         self.iso = iso
+        self.flt_ld = flt_ld
         self.cpt = cpt
         self.vrt = vrt
         self.flt = flt
@@ -238,7 +240,7 @@ class Solver:
         s = "\n[Solver]"
         s += f"\n\t- Viscous fluxes   : {self.vsc}"
         s += f"\n\t- Isothermal walls : {self.iso}"
-        s += f"\n\t- Selective filter : {self.flt} [nu_0={self.xnu_0}, nu_n={self.xnu_n}]"
+        s += f"\n\t- Selective filter : {self.flt} [nu_0={self.xnu_0}, nu_n={self.xnu_n}, low-dissipation={self.flt_ld}]"
         s += f"\n\t- Shock capture    : {self.cpt}"
         s += f"\n\t- Vorticity        : {self.vrt}"
         return s
@@ -708,6 +710,7 @@ class CfgSetup:
         selective filter            -> self.sol.flt = True
         selective filter n-strength -> self.sol.xnu_n = 0.4
         selective filter 0-strength -> self.sol.xnu_0 = 0.01
+        selective filter low-dissipation -> self.sol.flt_ld = False
         nt                          -> self.sol.nt = 50
         ns                          -> self.sol.ns = 10
         cfl                         -> self.sol.cfl = 0.5
@@ -850,6 +853,7 @@ class CfgSetup:
         cfg.set('solver', 'save pressure', str(self.sol.save_p))
         cfg.set('solver', 'viscous fluxes', str(self.sol.vsc))
         cfg.set('solver', 'isothermal walls', str(self.sol.iso))
+        cfg.set('solver', 'selective filter low-dissipation', str(self.sol.flt_ld))
         cfg.set('solver', 'vorticity', str(self.sol.vrt))
         cfg.set('solver', 'shock capture', str(self.sol.cpt))
         cfg.set('solver', 'selective filter', str(self.sol.flt))
@@ -1000,6 +1004,7 @@ class CfgSetup:
                           nan_check=CFG_SOL.getboolean('nan_check', False),
                           resume=CFG_SOL.getboolean('resume', False),
                           iso=CFG_SOL.getboolean('isothermal walls', False),
+                          flt_ld=CFG_SOL.getboolean('selective filter low-dissipation', False),
                           )
 
         CFG_SRC = self._cfg['sources']

@@ -72,6 +72,7 @@ This file can contain the following entries.
    selective filter = True|False     # Selective filter
    selective filter n-strength = 0.4 # Strength of the filter
    selective filter 0-strength = 0.1 # Strength on the nearest point from a wall
+   selective filter low-dissipation = True|False # Alternative filter close to the walls (False by default)
 
    [graphics]
    figures = True|False               # Activate figures
@@ -217,6 +218,37 @@ per wavelength.
 
 The filter also slightly smooths the viscous boundary layers. Without obstacles, a lower strength can be more accurate:
 see the Womersley flow in :doc:`classical_flows`.
+
+By default, the filter is the one published by Bogey, Berland and Bailly. At the first point off a boundary, its
+uncentered version acts as a small additional viscosity, `0.039 n-strength dx² / dt`. This has no consequence if the boundary
+layers are described by many points, or if they are not of interest. With `selective filter low-dissipation = True`,
+other coefficients are used at this point only, without this viscosity. Largest differences to the theory with the
+default strength of the filter (0.4):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Case
+     - Published filter
+     - Low-dissipation
+   * - Womersley flow
+     - 0.94 %
+     - 0.24 %
+   * - Oscillating plate
+     - 0.74 %
+     - 0.14 %
+   * - Poiseuille flow
+     - 0.23 %
+     - 0.05 %
+   * - Attenuation in a duct, 2 steps in the boundary layer
+     - +24 %
+     - -8 %
+   * - Attenuation in a duct, 1 step in the boundary layer
+     - +13 %
+     - -31 %
+
+This option is not better in all cases: with only one step in the boundary layers, the attenuation is less accurate.
+The strength needed with obstacles is the same for both filters.
 
 About the *time step*
 =====================
