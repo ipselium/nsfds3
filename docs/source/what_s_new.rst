@@ -2,6 +2,27 @@
 What's new?
 ===========
 
+Version 1.1.1
+=============
+
+**nsfds3** 1.1.1 requires **libfds** >= 1.1.1.
+
+.. warning::
+   Simulations on curvilinear grids with periodic boundaries should be run again. So should
+   those made with cartesian and curvilinear solvers in the same Python process.
+
+- Fixed the metrics of curvilinear grids at periodic boundaries, which created a spurious
+  pressure. Grids saved by previous versions are generated again.
+- Several solvers can be used in the same Python process.
+- The grid is generated again if the code of the curvilinear transformation has changed. The
+  previous simulation can then no longer be resumed.
+- If the disk is full, the simulation stops with an error and the previous results are kept.
+  It can be resumed from the last saved fields once space has been freed.
+- A dot in the name of a configuration or data file is no longer taken for an extension: `run_0.5`
+  is now saved in `run_0.5.hdf5`. Previous versions used `run_0.hdf5`: rename existing files
+  (`.hdf5`, `.cfg` and `.msh`) to use them.
+- **libfds** is about 1.2 to 2 times faster when compiled with gcc (measured with one thread).
+
 Version 1.1.0
 =============
 

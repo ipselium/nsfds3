@@ -2,6 +2,22 @@ Changelog
 =========
 
 
+1.1.1 (2026-12-23)
+------------------
+
+Changes
+~~~~~~~
+- libfds >= 1.1.1 is required. It is about 1.2 to 2 times faster with gcc (one thread).
+- A dot in a name is no longer taken for an extension (run_0.5 is saved in run_0.5.hdf5).
+
+Fix
+~~~
+- Metrics of curvilinear grids at periodic boundaries.
+- Several solvers in the same process (libfds).
+- Saved grid used although the curvilinear transformation has changed.
+- Previous results are kept when the disk is full, and simulation can be resumed.
+
+
 1.1.0 (2026-12-23)
 ------------------
 
