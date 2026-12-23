@@ -2,12 +2,15 @@
 What's new?
 ===========
 
-Next version
-============
+Version 1.2.0
+=============
+
+**nsfds3** 1.2.0 requires **libfds** >= 1.2.0.
 
 .. warning::
    Results of simulations with walls or obstacles and `viscous fluxes = False` change: they should
-   be run again.
+   be run again. So should those made with obstacles and a `selective filter n-strength` of 0.2, which can be
+   unstable. Results made with the default filter change slightly.
 
 - Without viscous fluxes, the fluid now slips along the walls. It used to stick to them, which slowed
   down and damped the waves, especially in narrow ducts: a plane wave lost 3 % of its amplitude per

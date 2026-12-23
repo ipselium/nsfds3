@@ -2,6 +2,28 @@ Changelog
 =========
 
 
+1.2.0 (2026-12-23)
+------------------
+
+Changes
+~~~~~~~
+- libfds >= 1.2.0 is required.
+- The fluid slips along the walls when viscous fluxes are disabled.
+- Default value of selective filter n-strength is 0.4 instead of 0.2.
+- Less than 11 points between two obstacles, or between an obstacle and a boundary, is now an error.
+- Warnings if the filter is too weak with obstacles, or if the cfl is too large for a curvilinear grid.
+- The number of threads is optimized again every 500 iterations (libfds).
+- setuptools >= 77 is required to build the packages.
+
+Fix
+~~~
+- Instability near the corners of the obstacles.
+- Spurious pressure at rest on curvilinear grids with obstacles (libfds).
+- mp = False had no effect.
+- Memory of the solvers was not entirely released (libfds).
+- Empty sources, missing configuration file, TestCases.all with Python 3.13, path given as str to Hdf5Wrapper.
+
+
 1.1.1 (2026-12-23)
 ------------------
 
