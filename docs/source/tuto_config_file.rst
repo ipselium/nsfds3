@@ -23,6 +23,8 @@ This file can contain the following entries.
    [thermophysic]
    medium = air|water                # Fluid. See below for water
    norm = True|False                 # Normalize density by rho0 and velocities by c0
+   relaxation = True|False           # Molecular relaxation of oxygen and nitrogen (False by default). See below
+   humidity = 50                     # Relative humidity [%], only used by the relaxation
    rho0 = 1.2                        # Density of fluid (kg/m3)
    t0 = 20.0                         # Ambiant temperature (°C)
    gamma = 1.4                       # Heat capacity ratio
@@ -49,6 +51,11 @@ This file can contain the following entries.
    variables = ()                    # Not used yet: probes record the pressure
    locations = ()                    # Probe locations. Must be tuple of tuples
 
+   [averages]
+   frequency = 0                     # Frequency of the waves [Hz]: compute time averages (0: no average)
+   periods = 1                       # Number of periods of each average
+   start = 0                         # Iteration from which averages are computed
+
    [sources]
    on = (True, )                     # Whether or not to setup each source
    origin = ((50, 40), )             # Origins of the sources (tuple of tuples)
@@ -66,6 +73,10 @@ This file can contain the following entries.
    walls frequency = 0               # Frequency of the moving walls (Hz). Constant if 0
    initial = None|func_name          # Function that returns the initial velocities and pressure
 
+   [impedance]
+   left = None|{'resistance': 400.}  # Material of the left side (also right, front, back, bottom, top)
+   obstacles = None|{'resistivity': 1e4, 'thickness': 0.05}  # Material of the obstacles, or one material for each: [None, {...}]
+
    [solver]
    resume = True|False               # Whether or not to resume a computation
    timings = True|False              # Display timing detail
@@ -77,6 +88,7 @@ This file can contain the following entries.
    save pressure = True|False        # Whether or not to save pressure
    viscous fluxes = True|False       # Compute viscous fluxes (without them, fluid slips along the walls)
    isothermal walls = True|False     # Walls at temperature t0 (adiabatic by default). Needs viscous fluxes
+   wall losses = True|False          # Model of the boundary layers (False by default). Needs viscous fluxes = False
    vorticity = True|False            # Compute vorticity
    shock capture = True|False        # Shock capture procedure
    selective filter = True|False     # Selective filter
@@ -114,6 +126,43 @@ between 0 and 100°C.
 - Temperature is not that of water: `isothermal walls` is not available.
 - Cavitation is not described. Real water may cavitate if the acoustic pressure is below -1 bar.
 - Walls and obstacles are perfectly rigid. In water, this is far from true for most materials.
+
+With `relaxation = True`, a part of the energy goes to the vibration of the molecules of oxygen and nitrogen, with a delay that depends on
+humidity. This is the main cause of the attenuation of sound outdoors, over long distances. The attenuation is that of the
+standard ISO 9613-1 within 1 %, from 0 to 40 degrees::
+
+   [thermophysic]
+   relaxation = True
+   humidity = 30
+
+- The static pressure of the standard is that of the simulation, which depends on `rho0` and `t0`.
+- The classical absorption is not included: it is computed by `viscous fluxes = True`, without the part due to the rotation of the molecules.
+- Below the relaxation frequencies, sound is slower than `c0` by about 0.1 m/s.
+- The vibration does not follow the flow: the option is refused with a uniform flow, and is not suited to fast ones. It is not available in water.
+
+About *[averages]* section
+==========================
+
+Averages over a whole number of periods are computed during the simulation, without saving all the fields: acoustic streaming, mean flow, or sound level::
+
+   [averages]
+   frequency = 1000.
+   periods = 5
+   start = 20000
+
+Each average follows the previous one, until the end of the simulation. The wave and its first harmonics are exactly removed, even if a period is not a whole
+number of iterations. Averages are saved with the last iteration `n` they use: `mean_p_it<n>`, `mean_prms_it<n>` (effective value of the
+pressure), `mean_vx_it<n>`, `mean_r_it<n>`, `mean_ru_it<n>`... To read them:
+
+.. code-block:: python
+
+    from nsfds3.utils import Hdf5Wrapper
+
+    with Hdf5Wrapper('results.hdf5') as data:
+        iterations, vx = data.averages('vx')     # Last average. Or: data.averages('vx', iterations[0])
+
+`vx` is the mean velocity at a given point (Euler). The velocity of the mass transport is `ru / r`. On curvilinear grids, these are the
+components along the physical axes.
 
 About *[flow]* section
 ======================
@@ -289,6 +338,57 @@ With viscous fluxes, the grid must be fine enough to describe the boundary layer
 the walls. With 3 steps in this thickness, the attenuation in a duct is within 7 % of the theory. A warning is displayed
 if the thickness is smaller than the first step near the walls at all the frequencies of the simulation. If
 these losses don't matter, use `viscous fluxes = False`.
+
+If they matter but the grid is too coarse, use `viscous fluxes = False` with `wall losses = True`. The fluid slips along the walls, and
+the boundary layers are replaced by the small flow that they push through the wall, normal to it:
+
+.. math::
+
+   v = \sqrt{\nu}\, \partial_t^{-1/2} (\nabla_t \cdot \mathbf{u}) - \frac{\gamma - 1}{\rho_0 c_0^2} \sqrt{\kappa}\, \partial_t^{1/2} p
+
+where :math:`\nabla_t \cdot \mathbf{u}` is the divergence of the velocity along the wall, and :math:`\nu` and :math:`\kappa` are the viscous and
+thermal diffusivities. The derivatives of order 1/2 are computed by 16 variables at each point of the walls. In a duct, the attenuation and the velocity of
+a plane wave are those of Kirchhoff's theory within 0.1 % with 40 points per wavelength, and 1 % with 20 points, even if
+the grid step is 15 times larger than the boundary layers.
+
+- Boundary layers must be thinner than the ducts, and than the obstacles.
+- The temperature of the walls does not change. In water, only viscous losses are taken into account.
+- The model is linear: it doesn't describe acoustic streaming, which is created inside the boundary layers, nor their separation or turbulence.
+- Losses far from the walls, much smaller, are not taken into account.
+- Walls can be curved (curvilinear grids), if their radius is much larger than the thickness of the boundary layers.
+
+About *[impedance]* section
+===========================
+
+By default, the walls are rigid. A material can be given to each side of the domain that is a wall (`W`), and to the obstacles. Its
+impedance `Z = p / v`, where `v` is the velocity that enters the material, is given in SI units, even with `norm = True`:
+
+- `{'resistance': R, 'mass': M, 'stiffness': K}`: `Z = R + i omega M + K / (i omega)`, in Pa.s/m, kg/m\ :sup:`2` and Pa/m. A panel has a mass, a
+  resistance, and the stiffness `rho0 c0**2 / d` of the air of thickness `d` behind it. Values that are not given are null.
+- `{'resistivity': s, 'thickness': d}`: layer of porous material on a rigid wall, in Pa.s/m\ :sup:`2` and m, with the model of Miki. This empirical model is
+  valid for `0.01 < f / s < 1`.
+
+Here is a room whose ceiling is covered by 5 cm of mineral wool, with an absorbing obstacle and a rigid one::
+
+   [geometry]
+   bc = WWWW
+   shape = (256, 128)
+   steps = (0.02, 0.02)
+   obstacles = [((60, 0), (20, 60)), ((160, 0), (20, 60))]
+
+   [impedance]
+   back = {'resistivity': 10000., 'thickness': 0.05}
+   obstacles = [{'resistance': 800.}, None]
+
+   [solver]
+   viscous fluxes = False
+
+- `viscous fluxes = False` is needed. With `wall losses = True`, boundary layers are only added along the rigid walls.
+- The reflection coefficient is that of the theory within 0.02, from 10 to 200 points per wavelength.
+- The reaction is local: sound does not propagate along the wall inside the material. The effect of a flow along the wall is not described.
+- An impedance much lower than that of the fluid needs a small time step: the configuration is refused, and the largest `cfl` is given.
+- On curvilinear grids, a material that is not porous needs a resistance of at least 10 % of the impedance of the fluid (41 Pa.s/m in air), otherwise the
+  simulation may diverge: it is refused. The largest `cfl` depends on the distance between the walls and the first points.
 
 About the *selective filter*
 ============================

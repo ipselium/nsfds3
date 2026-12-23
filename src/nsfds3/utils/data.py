@@ -483,6 +483,29 @@ class Hdf5Wrapper:
         elif view in ['r', 'ru', 'rv', 'rw', 're', 'wx', 'wy', 'wz']:
             return (self.data[f"{view}_it{iteration}"][...]).transpose(self.T)
 
+    def averages(self, name='vx', iteration=None):
+        """Get time averages (section `[averages]` of the configuration).
+
+        Parameters
+        ----------
+        name: str
+            p (acoustic pressure), prms (its effective value), r, ru, rv, rw, vx, vy or vz. The velocity of the
+            mass transport is ru / r.
+        iteration: int, optional
+            Last iteration of the average. Default to the last average.
+
+        Returns
+        -------
+        iterations, average
+            Last iterations of all the averages, and the requested one
+        """
+        prefix = f'mean_{name}_it'
+        iterations = sorted(int(key[len(prefix):]) for key in self.data.keys() if key.startswith(prefix))
+        if not iterations:
+            raise KeyError(f'No average of {name} in this file')
+        iteration = iterations[-1] if iteration is None else iteration
+        return iterations, self.data[f'{prefix}{iteration}'][...].transpose(self.T)
+
     def get_attr(self, attr):
         """Get attribute from hdf5 file. attr must be string."""
         return self.data.attrs[attr]

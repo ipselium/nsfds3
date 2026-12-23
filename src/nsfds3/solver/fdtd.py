@@ -46,7 +46,10 @@ from nsfds3.cpgrid import build_mesh
 from nsfds3.graphics import MPLViewer
 from nsfds3.utils import misc
 from nsfds3.solver import CfgSetup, CustomInitialConditions
+from nsfds3.solver.averages import Recorder
 from nsfds3.solver.flow import Driver
+from nsfds3.solver.relaxation import Relaxation
+from nsfds3.solver.walls import Walls
 
 
 class FDTD:
@@ -131,6 +134,9 @@ class FDTD:
         # Initialize solver ()
         self.csolver = cFdtd(self.cfg, self.msh, ics=self.ics)
         self.driver = Driver(cfg.flow, msh, self.csolver, cfg.dt)
+        self.walls = Walls(cfg, msh, self.csolver) if cfg.sol.losses or cfg.impedance else None
+        self.relaxation = Relaxation(cfg, msh, self.csolver) if cfg.relaxation else None
+        self.averages = Recorder(cfg.avg, self.csolver, msh.ndim, 1 / (cfg.avg.frequency * cfg.seconds)) if cfg.avg else None
         if not self.ics.has_old_fields:
             self.driver.move_walls(0)
         if self.cfg.prb:
@@ -208,7 +214,8 @@ class FDTD:
         if step > delta:
             print('[bold bright_magenta]Warning : grid is too coarse to describe the viscous boundary layers '
                   f'(at most {delta:.1e} m thick, for a step of {step:.1e} m near the walls).\n'
-                  'Waves will be damped too much along the walls. Refine the grid, or set `viscous fluxes = False`.')
+                  'Waves will be damped too much along the walls. Refine the grid, or set `viscous fluxes = False`,\n'
+                  'with `wall losses = True` to describe the losses of the boundary layers.')
 
     def _log(self):
         """Display informations about the simulation."""
@@ -245,7 +252,9 @@ class FDTD:
                 self._viscous_fluxes()
                 self._selective_filter()
                 self._shock_capture()
+                self._relaxation()
                 self._vorticity()
+                self._averages()
                 if not self.cfg.sol.it % self.cfg.sol.ns:
                     self._save()
                     self._log()
@@ -277,7 +286,9 @@ class FDTD:
 
     @misc.timer
     def _eulerian_fluxes(self):
-        """Compute Eulerian fluxes."""
+        """Compute Eulerian fluxes. Boundary layers and materials let some fluid go through the walls."""
+        if self.walls:
+            self.walls.update()
         self.csolver.efluxes_integrate()
 
     @misc.timer
@@ -297,6 +308,23 @@ class FDTD:
     def _shock_capture(self):
         """Apply shock capture procedure."""
         self.csolver.sc_apply()
+
+    @misc.timer
+    def _relaxation(self):
+        """Molecular relaxation."""
+        if self.relaxation:
+            self.relaxation.update()
+
+    @misc.timer
+    def _averages(self):
+        """Update time averages, and save them once they are complete."""
+        if self.averages and self.averages.update(self.cfg.sol.it):
+            try:
+                for name, value in self.averages.results().items():
+                    self.sfile.create_dataset(f'mean_{name}_it{self.cfg.sol.it}', data=value)
+            except OSError:
+                self._delete_iterations(self.cfg.sol.it)
+                raise
 
     @misc.timer
     def _vorticity(self):
@@ -331,6 +359,11 @@ class FDTD:
         self.sfile.flush()
         self.sfile.attrs['itmax'] = self.cfg.sol.it
         self.cfg.sol.itmax = self.cfg.sol.it
+        # Only the last memories are useful
+        for name in list(self.sfile):
+            it = re.fullmatch(r'state_[a-z]+_it(\d+)', name)
+            if it and int(it[1]) < self.cfg.sol.it:
+                del self.sfile[name]
 
     def _save_iteration(self):
         """Save fields, pressure and probes at the current iteration."""
@@ -380,6 +413,11 @@ class FDTD:
         self.sfile.create_dataset(f're_it{self.cfg.sol.it}', data=self.csolver.re)
         if self.msh.ndim == 3:
             self.sfile.create_dataset(f'rw_it{self.cfg.sol.it}', data=self.csolver.rw)
+        if self.walls:
+            self.sfile.create_dataset(f'walls_it{self.cfg.sol.it}', data=self.walls.state)
+        for name in ('relaxation', 'averages'):
+            if getattr(self, name):
+                self.sfile.create_dataset(f'state_{name}_it{self.cfg.sol.it}', data=getattr(self, name).state)
 
     def save_objects(self):
         """Save cfg and msh objects."""
@@ -415,6 +453,11 @@ class FDTD:
             self.cfg.sol.itmax = self.cfg.sol.it
             # Results saved after the last fields are computed again
             self._delete_iterations(self.cfg.sol.it + 1)
+            if self.walls and f'walls_it{self.cfg.sol.it}' in self.sfile:
+                self.walls.state = self.sfile[f'walls_it{self.cfg.sol.it}'][:]
+            for name in ('relaxation', 'averages'):
+                if getattr(self, name) and f'state_{name}_it{self.cfg.sol.it}' in self.sfile:
+                    getattr(self, name).state = self.sfile[f'state_{name}_it{self.cfg.sol.it}'][:]
             probes = numpy.zeros((len(self.cfg.prb), self.cfg.sol.nt))
             probes[:, :self.cfg.sol.it] = self.sfile['probe_values'][:, :self.cfg.sol.it]
             del self.sfile['probe_values']

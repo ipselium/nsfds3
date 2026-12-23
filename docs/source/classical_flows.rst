@@ -174,9 +174,9 @@ A uniform flow enters through the absorbing sides of the domain, and meets a squ
 The Strouhal number is 0.149 (0.14 to 0.15 in the literature). The movie shows the vorticity. This flow is not in `flows.py`::
 
    nsfds3 solve -c vortex_street.conf
-   python movie.py vortex_street.conf wz
+   nsfds3 make movie wz -c vortex_street.conf
 
-Configuration: :download:`vortex_street.conf <examples/flows/vortex_street.conf>`, movie: :download:`movie.py <examples/flows/movie.py>`
+Configuration: :download:`vortex_street.conf <examples/flows/vortex_street.conf>`, layout of the movie below: :download:`movie.py <examples/flows/movie.py>`
 
 .. raw:: html
 

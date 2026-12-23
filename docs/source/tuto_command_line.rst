@@ -61,7 +61,7 @@ always saved, so that a simulation can be resumed even with `save fields = False
 The make subcommand
 ===================
 
-The `make` subcommand can either generate movie (.mp4 file) or sound (.wav file)
+The `make` subcommand can either generate movie (.mkv file) or sound (.wav file)
 from an hdf5 file::
 
    nsfds3 make sound

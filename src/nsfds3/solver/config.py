@@ -49,7 +49,9 @@ from configparser import ConfigParser
 from packaging.version import parse as _parse_version
 from nsfds3.utils import files, misc
 from nsfds3.solver import sources
-from nsfds3.solver.flow import Flow
+from nsfds3.solver.averages import Averages
+from nsfds3.solver.flow import SIDES, Flow
+from nsfds3.solver.impedance import Impedance
 from nsfds3.materials import Air, Water
 from nsfds3.cpgrid import Obstacle, utils as cputils
 from matplotlib.ticker import EngFormatter
@@ -131,10 +133,11 @@ class Solver:
     def __init__(self, vsc=True, cpt=True, vrt=True, flt=True,
                  xnu_n=0.4, xnu_0=0.01, nt=50, ns=10, cfl=0.5,
                  save=True, save_p=True, nan_check=False, resume=False, timings=False, iso=False,
-                 flt_ld=False):
+                 flt_ld=False, losses=False):
 
         self.vsc = vsc
         self.iso = iso
+        self.losses = losses
         self.flt_ld = flt_ld
         self.cpt = cpt
         self.vrt = vrt
@@ -241,6 +244,7 @@ class Solver:
         s = "\n[Solver]"
         s += f"\n\t- Viscous fluxes   : {self.vsc}"
         s += f"\n\t- Isothermal walls : {self.iso}"
+        s += f"\n\t- Wall losses      : {self.losses}"
         s += f"\n\t- Selective filter : {self.flt} [nu_0={self.xnu_0}, nu_n={self.xnu_n}, low-dissipation={self.flt_ld}]"
         s += f"\n\t- Shock capture    : {self.cpt}"
         s += f"\n\t- Vorticity        : {self.vrt}"
@@ -763,6 +767,7 @@ class CfgSetup:
         resume                      -> self.sol.resume = False
         viscous fluxes              -> self.sol.vsc = True
         isothermal walls            -> self.sol.iso = False
+        wall losses                 -> self.sol.losses = False
         vorticity                   -> self.sol.vrt = True
         shock capture               -> self.sol.cpt = True
         selective filter            -> self.sol.flt = True
@@ -775,6 +780,11 @@ class CfgSetup:
         save fields                 -> self.sol.save = True
         save pressure               -> self.sol.save_p = True
 
+        [averages]
+        frequency                   -> self.avg.frequency = 0.
+        periods                     -> self.avg.periods = 1
+        start                       -> self.avg.start = 0
+
         [graphics]
         figures                     -> self.gra.fig = True
         probes                      -> self.gra.prb = True
@@ -785,7 +795,7 @@ class CfgSetup:
 
     _NONE = ('', 'no', 'No', 'none', 'None', None, 'False', 'false', False)
     _SECTIONS = ('general', 'files', 'thermophysic', 'geometry',
-                 'sources', 'flow', 'probes', 'solver', 'graphics')
+                 'sources', 'flow', 'impedance', 'probes', 'averages', 'solver', 'graphics')
 
     def __init__(self, cfgfile=None, last=False, verbose=False):
 
@@ -866,6 +876,8 @@ class CfgSetup:
 
         cfg.set('thermophysic', 'medium', self.tp.medium)
         cfg.set('thermophysic', 'norm', str(self.tp.norm))
+        cfg.set('thermophysic', 'relaxation', str(self.relaxation))
+        cfg.set('thermophysic', 'humidity', str(self.humidity))
         cfg.set('thermophysic', 'rho0', str(self.tp._rho0))
         cfg.set('thermophysic', 't0', str(self.tp.T0 - self.tp.Tref))
         cfg.set('thermophysic', 'gamma', str(self.tp.gamma))
@@ -908,8 +920,16 @@ class CfgSetup:
         cfg.set('flow', 'walls frequency', str(self.flow.walls_frequency))
         cfg.set('flow', 'initial', str(self.flow.initial))
 
+        for side in SIDES:
+            cfg.set('impedance', side, str(self.impedance.sides.get(side)))
+        cfg.set('impedance', 'obstacles', str(self.impedance.obstacles if any(self.impedance.obstacles) else None))
+
         cfg.set('probes', 'variables', str(self.prb.vars))
         cfg.set('probes', 'locations', str(self.prb._locs))
+
+        cfg.set('averages', 'frequency', str(self.avg.frequency))
+        cfg.set('averages', 'periods', str(self.avg.periods))
+        cfg.set('averages', 'start', str(self.avg.start))
 
         cfg.set('solver', 'resume', str(self.sol.resume))
         cfg.set('solver', 'timings', str(self.sol.timings))
@@ -920,6 +940,7 @@ class CfgSetup:
         cfg.set('solver', 'save pressure', str(self.sol.save_p))
         cfg.set('solver', 'viscous fluxes', str(self.sol.vsc))
         cfg.set('solver', 'isothermal walls', str(self.sol.iso))
+        cfg.set('solver', 'wall losses', str(self.sol.losses))
         cfg.set('solver', 'selective filter low-dissipation', str(self.sol.flt_ld))
         cfg.set('solver', 'vorticity', str(self.sol.vrt))
         cfg.set('solver', 'shock capture', str(self.sol.cpt))
@@ -1000,6 +1021,11 @@ class CfgSetup:
         return min(self.geo.steps) * self.sol.cfl / self.tp.c0
 
     @property
+    def seconds(self):
+        """Time step in seconds, even if the parameters are normalized."""
+        return self.dt / self.tp._c0 if self.tp.norm else self.dt
+
+    @property
     def frequencies(self):
         """Calculate the minimum and maximum frequencies for the simulation.
 
@@ -1072,6 +1098,7 @@ class CfgSetup:
                           nan_check=CFG_SOL.getboolean('nan_check', False),
                           resume=CFG_SOL.getboolean('resume', False),
                           iso=CFG_SOL.getboolean('isothermal walls', False),
+                          losses=CFG_SOL.getboolean('wall losses', False),
                           flt_ld=CFG_SOL.getboolean('selective filter low-dissipation', False),
                           )
 
@@ -1113,6 +1140,12 @@ class CfgSetup:
                          geo=self.geo,
                          vsc=self.sol.vsc)
 
+        CFG_IMP = self._cfg['impedance']
+        self.impedance = Impedance(sides={side: CFG_IMP.getlit(side, None) for side in SIDES},
+                                   obstacles=CFG_IMP.getlit('obstacles', None),
+                                   geo=self.geo,
+                                   vsc=self.sol.vsc)
+
         CFG_PRB = self._cfg['probes']
         self.prb = Probes(vars=CFG_PRB.getlit('variables', ()),
                           locs=CFG_PRB.getlit('locations', ()),
@@ -1124,6 +1157,8 @@ class CfgSetup:
         medium = CFG_THP.get('medium', 'air').lower()
         if medium not in ('air', 'water'):
             raise ValueError(f'medium: air or water expected, not {medium}')
+        if self.sol.losses and self.sol.vsc:
+            raise ValueError('wall losses: this model replaces the boundary layers, and needs `viscous fluxes = False`')
         if medium == 'water' and self.sol.iso:
             raise ValueError('isothermal walls: not available in water, whose temperature is not computed')
         fluid, rho0, gamma = (Water, 998.2, 7.15) if medium == 'water' else (Air, 1.2, 1.4)
@@ -1132,6 +1167,25 @@ class CfgSetup:
                         gamma=CFG_THP.getfloat('gamma', gamma),
                         norm=CFG_THP.getboolean('norm', False),
                         )
+
+        self.relaxation = CFG_THP.getboolean('relaxation', False)
+        self.humidity = CFG_THP.getfloat('humidity', 50.)
+        if not 0 <= self.humidity <= 100:
+            raise ValueError('humidity: relative humidity must be between 0 and 100 %')
+        if self.relaxation and medium == 'water':
+            raise ValueError('relaxation: only available in air')
+        if self.relaxation and self.flow.velocity:
+            raise ValueError('relaxation: not available with a uniform flow')
+
+        CFG_AVG = self._cfg['averages']
+        self.avg = Averages(frequency=CFG_AVG.getfloat('frequency', 0.),
+                            periods=CFG_AVG.getint('periods', 1),
+                            start=CFG_AVG.getint('start', 0))
+        if self.avg:
+            self.avg.check(self.seconds, self.sol.nt)
+
+        if self.impedance:
+            self.impedance.check(self.tp, self.dt, self.sol.cfl, self.frequencies[1])
 
         CFG_FIGS = self._cfg['graphics']
         self.gra = Graphics(fig=CFG_FIGS.getboolean('figures', True),
@@ -1208,7 +1262,9 @@ class CfgSetup:
         s += str(self.geo)
         s += str(self.src)
         s += str(self.flow) if self.flow else ''
+        s += str(self.impedance) if self.impedance else ''
         s += str(self.prb)
+        s += str(self.avg) if self.avg else ''
         return s
 
     def __repr__(self):

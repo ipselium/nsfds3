@@ -8,6 +8,15 @@ Next version (not released yet)
 - New option `selective filter low-dissipation`: alternative coefficients of the selective filter at the first point off
   the boundaries. Viscous boundary layers are more accurate if they are described by at least 2 points. The published
   filter remains the default one, and existing simulations do not change. See :doc:`tuto_config_file`.
+- New option `wall losses`: visco-thermal losses along the walls, for grids that are too coarse to describe the boundary layers.
+  The attenuation in a duct is that of Kirchhoff's theory. It requires a version of **libfds** more recent than 1.2.1. See :doc:`tuto_config_file`.
+- New section `[impedance]`: absorbing materials on the walls and on the obstacles (panels, resonators, porous layers). It requires a
+  version of **libfds** more recent than 1.2.1. See :doc:`tuto_config_file`.
+- New page about the equations that are solved, and what each option adds to them. See :doc:`physical_models`.
+- `wall losses` and `[impedance]` are available on curvilinear grids.
+- New section `[averages]`: time averages over a whole number of periods (acoustic streaming, mean flow, sound level), computed
+  during the simulation. See :doc:`tuto_config_file`.
+- New options `relaxation` and `humidity`: molecular relaxation of oxygen and nitrogen (ISO 9613-1). See :doc:`tuto_config_file`.
 - New section `[flow]`: uniform flow, driving force, moving walls, and initial velocity can be described in the
   configuration file. See :doc:`tuto_config_file`.
 - New option `medium = water`: propagation in water, with the equation of Tait. See :doc:`tuto_config_file`.

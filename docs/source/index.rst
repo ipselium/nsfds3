@@ -14,6 +14,7 @@ Welcome to nsfds3's documentation!
    tuto_config_file.rst
    tuto_command_line.rst
    tuto_custom_use.rst
+   physical_models.rst
    classical_flows.rst
    acoustics_examples.rst
 

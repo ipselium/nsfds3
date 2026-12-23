@@ -7,13 +7,16 @@ configuration file. The Python functions they need are in :download:`nsfds3_face
 :download:`nsfds3_curvilinear.py <examples/acoustics/nsfds3_curvilinear.py>`, which must be in the same directory. To run them::
 
    nsfds3 solve -c piston.conf
-   python movie.py piston.conf
+   nsfds3 make movie -c piston.conf
 
-The second line is optional. It makes the movies of this page, and needs `ffmpeg`: :download:`movie.py <examples/acoustics/movie.py>`.
-Absorbing zones are not shown.
+The second line is optional. It makes a movie of the pressure in the directory of the results, and needs `ffmpeg` (see :doc:`tuto_command_line`).
+The movies of this page have another layout, without the absorbing zones: they are made by :download:`movie.py <examples/acoustics/movie.py>`.
 
 Oscillating faces
 =================
+
+The amplitude and the frequency of the faces, the direction of the beam and the phase lag between two faces are set by the option ``kwargs`` of the
+configuration file.
 
 An obstacle whose boundary condition is `V` has an oscillating face, drawn in orange in the movies. It imposes an acoustic pressure,
 and the velocity of a wave that leaves the face.
