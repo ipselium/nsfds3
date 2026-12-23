@@ -12,7 +12,7 @@ results/
 *.msh
 *.mkv
 *.html
-*log*
+*.log
 *bench*
 *profile.prof
 *libc*

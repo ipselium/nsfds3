@@ -17,11 +17,15 @@ Introducing nsfds3
 Dependencies
 ------------
 
-:python: >= 3.7
-:numpy: >= 1.1
-:matplotlib: >= 3.0
-:h5py: >= 2.8
-:libfds: >= 0.2.0
+:python: >= 3.11
+:libfds: >= 1.1.0
+:numpy: >= 1.26
+:scipy:
+:matplotlib: >= 3.9
+:plotly:
+:h5py:
+:rich:
+:packaging:
 
 **Important:** To create animations using **nsfds3 make movie**, you also need to
 have **ffmpeg** installed on your system.
@@ -30,18 +34,20 @@ have **ffmpeg** installed on your system.
 Installation
 ------------
 
-To install **nsfds3**:
+From the root of the *libfds* and *nsfds3* repositories, *libfds* first:
 
 .. code:: console
 
-   $ pip install nsfds3 --break-system-packages
+   $ pip install ./libfds
+   $ pip install ./nsfds3
 
-
-**Note:** To compile *libfds*, OS X users may require:
+A C compiler supporting OpenMP is required. On macOS, the compiler provided by Apple needs
+*libomp*:
 
 .. code:: console
 
    $ xcode-select --install
+   $ brew install libomp
 
 
 Links

@@ -1,1 +1,6 @@
-include docs/*
+graft docs/source
+include tests/test_regressions.py
+include changelog.rst CITATION.cff
+recursive-include src *.pyx
+global-exclude *.so *.html .DS_Store
+exclude src/nsfds3/cpgrid/*.c

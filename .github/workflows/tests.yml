@@ -1,0 +1,71 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ['3.11', '3.13']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      MPLBACKEND: agg
+      BRANCH: ${{ github.head_ref || github.ref_name }}
+      # The libfds repository is private: a read-only deploy key is required to get it
+      HAS_KEY: ${{ secrets.LIBFDS_DEPLOY_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: nsfds3
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install libomp
+        if: runner.os == 'macOS'
+        run: brew install libomp
+
+      # Without libfds (e.g. pull requests from forks), only check that nsfds3 can be built
+      - name: Build nsfds3 only
+        if: env.HAS_KEY != 'true'
+        run: |
+          python -m pip install --no-deps ./nsfds3
+          echo "::warning::Secret LIBFDS_DEPLOY_KEY is not available: tests have not been run"
+
+      # Use the branch of the same name if it exists, main otherwise
+      - name: Get libfds
+        if: env.HAS_KEY == 'true'
+        env:
+          KEY: ${{ secrets.LIBFDS_DEPLOY_KEY }}
+        run: |
+          (umask 077 && printf '%s\n' "$KEY" > "$RUNNER_TEMP/key")
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          url=git@github.com:ipselium/libfds.git
+          git clone --depth 1 --branch "$BRANCH" "$url" libfds || git clone --depth 1 --branch main "$url" libfds
+          rm "$RUNNER_TEMP/key"
+
+      - name: Install
+        if: env.HAS_KEY == 'true'
+        run: |
+          python -m pip install ./libfds
+          python -m pip install ./nsfds3
+          python -m pip check
+
+      - name: Run tests
+        if: env.HAS_KEY == 'true'
+        working-directory: nsfds3
+        run: python -m unittest -v tests/test_regressions.py

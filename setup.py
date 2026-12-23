@@ -32,10 +32,47 @@ setup file for nsfds3
 import codecs
 import os.path
 import platform
+import shlex
+import subprocess
+import sys
+import sysconfig
+
 import numpy
 from setuptools import setup
 from setuptools.extension import Extension
 from Cython.Build import cythonize
+
+
+def is_clang():
+    """Report whether the C compiler is clang (e.g. the default compiler on macOS)."""
+    cc = shlex.split(os.environ.get('CC') or sysconfig.get_config_var('CC') or 'cc')
+    try:
+        out = subprocess.run([cc[0], '--version'], capture_output=True, text=True, check=False).stdout
+    except OSError:
+        return False
+    return 'clang' in out
+
+
+def libomp_prefix():
+    """Return the location of libomp (macOS), which is not provided by Apple."""
+    prefixes = [os.environ.get('LIBOMP_PREFIX'), '/opt/homebrew/opt/libomp', '/usr/local/opt/libomp', sys.prefix]
+    for prefix in prefixes:
+        if prefix and os.path.isfile(os.path.join(prefix, 'include', 'omp.h')):
+            return prefix
+    print('libomp not found: run `brew install libomp`, set LIBOMP_PREFIX, or use gcc (CC=gcc-15)', file=sys.stderr)
+    return None
+
+
+def openmp_flags():
+    """Return compile and link flags required by OpenMP."""
+    if platform.system() == 'Darwin' and is_clang():
+        prefix = libomp_prefix()
+        cflags, ldflags = ['-Xpreprocessor', '-fopenmp'], ['-lomp']
+        if prefix:
+            cflags += [f'-I{prefix}/include']
+            ldflags += [f'-L{prefix}/lib', f'-Wl,-rpath,{prefix}/lib']
+        return cflags, ldflags
+    return ['-fopenmp'], ['-fopenmp']
 
 
 def read(rel_path):
@@ -62,9 +99,9 @@ if platform.system() == 'Windows':
     include_dirs=[numpy.get_include(), ]
 else:
     libraries = ['m']
-    extra_compile_args = ["-O2", "-fopenmp"]
-#    extra_compile_args = ["-Ofast", "-fopenmp"]
-    extra_link_args = ['-fopenmp']
+    omp_cflags, omp_ldflags = openmp_flags()
+    extra_compile_args = ["-O2", *omp_cflags]
+    extra_link_args = omp_ldflags
     include_dirs=[numpy.get_include(), ]
 
 extensions = [
@@ -90,6 +127,6 @@ setup(
     include_dirs=[numpy.get_include()],
     ext_modules=cythonize(extensions),
     include_package_data=True,
-    package_data={'nsfds3.cpgrid': ['*.pyx', '*.c'], },
+    package_data={'nsfds3.cpgrid': ['*.pyx'], },
     version=get_version("src/nsfds3/__init__.py")
 )

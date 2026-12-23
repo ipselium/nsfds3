@@ -13,12 +13,15 @@ is now no longer maintened.
 Dependencies
 ------------
 
-:python: >= 3.7
-:numpy: >= 1.2
-:matplotlib: >= 3.6
-:scipy: >= 1.8
-:h5py: >= 2.8
-:rich: >= 13.1
+:python: >= 3.11
+:libfds: >= 1.1.0
+:numpy: >= 1.26
+:scipy:
+:matplotlib: >= 3.9
+:plotly:
+:h5py:
+:rich:
+:packaging:
 
 **Important:** To create animations (using `nsfds3 make movie` for example), you
 also need to have **ffmpeg** installed on your system.
@@ -27,22 +30,17 @@ also need to have **ffmpeg** installed on your system.
 Installation
 ------------
 
-Clone the repo at https://github.com/ipselium/nsfds3 and::
+From the root of the *libfds* and *nsfds3* repositories, *libfds* first:
 
-   python setup.py install
+::
 
-or install it from pypi.org::
+   pip install ./libfds
+   pip install ./nsfds3
 
-   pip install nsfds3
-
-If pip version is >= 23.0, one can do::
-   
-   pip install nsfds3 --break-system-packages 
-   
-
-
-**Note:** To compile the dependency *libfds*, OS X users may recquire :
+A C compiler supporting OpenMP is required. On macOS, the compiler provided by Apple needs
+*libomp*:
 
 ::
 
    xcode-select --install
+   brew install libomp
