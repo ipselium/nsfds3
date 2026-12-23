@@ -96,9 +96,9 @@ class FDTD:
         # Initialize configuration & mesh (slow because of pickle loading)
         self.cfg = cfg
         self.msh = msh
-        self.save_objects()
 
         # ICS : Here CustomInitialCondition can take time because of loading pickles
+        # Must be done before save_objects() that overwrites cfg/msh of the previous run
         self.ics = ics if ics is not None else CustomInitialConditions(cfg, msh)
 
         # Arguments
@@ -122,11 +122,13 @@ class FDTD:
         self.csolver = cFdtd(self.cfg, self.msh, ics=self.ics)
         if self.cfg.prb:
             self.probes = numpy.zeros((len(cfg.prb), cfg.sol.ns))
-            for n, c in enumerate(self.cfg.prb):
-                self.probes[n, 0] = self.csolver.p[tuple(c)]
 
-        # Initialize save
+        # Initialize save (user can still abort at this step)
         self._init_save()
+        self.save_objects()
+
+        # First values of the probes
+        self._p_update_probes()
 
     @classmethod
     def from_cfg(cls, cfg):
@@ -199,10 +201,10 @@ class FDTD:
                     del self.sfile[f'p_it{self.cfg.sol.it - i * self.cfg.sol.ns}']
 
         finally:
-            self.save_objects()
             # Save at least the last fields in case of resume
             if not self.cfg.sol.save:
-                self._save_main_fields()
+                self._save_last_fields()
+            self.save_objects()
             self.sfile.close()
 
     @misc.timer
@@ -261,6 +263,20 @@ class FDTD:
         if self.cfg.prb and self.cfg.sol.it >= self.cfg.sol.ns:
             self.sfile['probe_values'][:, self.cfg.sol.it - self.cfg.sol.ns:self.cfg.sol.it] = self.probes
 
+    def _save_last_fields(self):
+        """Save fields and probes at the current iteration, from which simulation can be resumed."""
+        it, ns = self.cfg.sol.it, self.cfg.sol.ns
+
+        if f'r_it{it}' not in self.sfile:
+            self._save_main_fields()
+
+        # Probe values that have not been unloaded yet
+        if self.cfg.prb and it % ns:
+            self.sfile['probe_values'][:, it - it % ns:it] = self.probes[:, :it % ns]
+
+        self.cfg.sol.itmax = it
+        self.sfile.attrs['itmax'] = it
+
     def _save_main_fields(self):
         self.sfile.create_dataset(f'r_it{self.cfg.sol.it}', data=self.csolver.r)
         self.sfile.create_dataset(f'ru_it{self.cfg.sol.it}', data=self.csolver.ru)
@@ -294,11 +310,17 @@ class FDTD:
 
         with h5py.File(self.cfg.files.data_path, 'r+') as self.sfile:
             self.sfile.attrs['nt'] = self.cfg.sol.nt
-            self.cfg.sol.it = self.sfile.attrs['itmax']
+            self.cfg.sol.it = int(self.sfile.attrs['itmax'])
+            self.cfg.sol.itmax = self.cfg.sol.it
             probes = numpy.zeros((len(self.cfg.prb), self.cfg.sol.nt))
             probes[:, :self.cfg.sol.it] = self.sfile['probe_values'][:, :self.cfg.sol.it]
             del self.sfile['probe_values']
             self.sfile.create_dataset('probe_values', data=probes)
+
+            # Buffer must contain the values obtained since the last multiple of ns
+            offset = self.cfg.sol.it % self.cfg.sol.ns
+            if self.cfg.prb and offset:
+                self.probes[:, :offset] = probes[:, self.cfg.sol.it - offset:self.cfg.sol.it]
 
     def _init_save_new(self):
         """Init new save file."""

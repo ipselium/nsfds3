@@ -27,6 +27,7 @@ Some utils to analyze finite differences schemes.
 -----------
 """
 
+import math
 from fractions import Fraction
 import numpy as np
 
@@ -56,7 +57,7 @@ def fd_coefficients(stencil=(-2, -1, 1, 2), order=1, verbose=False):
         S[i, :] = S[i, :]**i
 
     dn = np.zeros(len(stencil))
-    dn[order] = np.math.factorial(order)
+    dn[order] = math.factorial(order)
     coefficients = np.linalg.solve(S, dn)
 
     if verbose:

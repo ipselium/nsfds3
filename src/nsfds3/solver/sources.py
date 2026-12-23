@@ -31,6 +31,7 @@ The module `sources` provides :
 import numpy
 import itertools
 import matplotlib.pyplot as _plt
+from scipy.integrate import trapezoid
 from scipy.signal import find_peaks
 from rich import print
 from rich.prompt import IntPrompt, Prompt
@@ -361,7 +362,7 @@ class Source:
             else:
                 s = slice(0, abs(self.evolution).argmax())
 
-            self.I = numpy.trapz(abs(self.evolution)[s], t[s])
+            self.I = trapezoid(abs(self.evolution)[s], t[s])
 
     def __str__(self):
         s = f'{self.tag.title()} Source @ {self.origin} '

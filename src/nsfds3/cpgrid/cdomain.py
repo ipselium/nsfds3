@@ -28,6 +28,7 @@ import itertools as _it
 import numpy
 import rich.progress as _rp
 from nsfds3.cpgrid.geometry import ObstacleSet, DomainSet, Domain
+from nsfds3.cpgrid.utils import GridError
 from nsfds3.cpgrid.cutils import get_2d_cuboids, get_3d_cuboids
 from nsfds3.cpgrid.utils import buffer_kwargs
 from nsfds3.graphics.graphics import CPViewer
@@ -191,7 +192,9 @@ class ComputationDomains:
                     m = numpy.array((self._mask[..., n] == c), dtype=numpy.int8)                     # To optimize ?
                     cuboids = self.get_cuboids(m, ax=n, N=mid)
                     for cub in cuboids:
-                        domains[n].append(Domain(cub['origin'], cub['size'], self.shape, tag=name, axis=n))
+                        self._check_uncentered(cub, n, name)
+                        tag = 'P' if name == 'c' and self._is_periodic(cub, n) else name
+                        domains[n].append(Domain(cub['origin'], cub['size'], self.shape, tag=tag, axis=n))
 
                     pbar.update(task, advance=1,
                                 details=f'{axname} / {name} in {pbar.get_time() - ti:.2f} s')
@@ -208,6 +211,24 @@ class ComputationDomains:
 
         if not self.is_valid:
             print("Computation domain seems not to be valid.")
+
+    def _check_uncentered(self, cuboid, ax, name):
+        """Uncentered schemes can't cross periodic boundaries."""
+        if name == 'c' or self.bc[2 * ax] != 'P':
+            return
+        start = cuboid['origin'][ax]
+        stop = start + cuboid['size'][ax]
+        if (name == 'p' and start + self.stencil > self.shape[ax]) or (name == 'm' and stop < self.stencil):
+            raise GridError(f"Obstacle too close to a periodic boundary along {'xyz'[ax]}: "
+                            f"at least {self.stencil} points are required between them")
+
+    def _is_periodic(self, cuboid, ax):
+        """Report whether centered schemes applied in cuboid reach the other side of a periodic domain."""
+        if self.bc[2 * ax] != 'P':
+            return False
+        start = cuboid['origin'][ax]
+        stop = start + cuboid['size'][ax]
+        return start < self._midstencil or stop > self.shape[ax] - self._midstencil
 
     def show(self, obstacles=True, domains=False, bounds=True, only_mesh=True, **kwargs):
         """Plot 3d representation of computation domain."""

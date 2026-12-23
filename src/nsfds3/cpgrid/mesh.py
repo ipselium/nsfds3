@@ -39,11 +39,20 @@ from libfds.cmaths import curvilinear2d_trans, curvilinear3d_trans
 from libfds.cmaths import curvilinear2d_metrics, curvilinear3d_metrics
 
 
+def _restore_wall_sources(msh, obstacles):
+    """Set wall sources of a mesh loaded from a file (functions are dropped by pickle)."""
+    for old, new in zip(msh.obstacles, obstacles):
+        for f_old, f_new in zip(old.faces, new.faces):
+            if hasattr(f_new, 'source_function'):
+                f_old.set_source(f_new.source_function, f_new.source_profile, f_new.source_alpha)
+
+
 def build_mesh(cfg):
     """Return Grid from :py:class:`nsfds3.solver.CfgSetup` configuration."""
     if not cfg.geo.force:
         if cfg.has_grid_backup:
             msh = cfg.get_grid_backup()
+            _restore_wall_sources(msh, cfg.geo.obstacles)
             if not cfg.quiet:
                 print(f'Got [bold bright_cyan]existing {type(msh).__name__}[/] for this configuration. Skip grid generation...')
             return msh
