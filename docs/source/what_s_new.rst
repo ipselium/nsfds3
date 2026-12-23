@@ -2,6 +2,44 @@
 What's new?
 ===========
 
+Version 1.2.1 (not released yet)
+================================
+
+**nsfds3** 1.2.1 requires **libfds** >= 1.2.1.
+
+.. warning::
+   These simulations should be run again:
+
+   - with sources that have a time `evolution`: all of them in 3d (the source was at the wrong place), and
+     on curvilinear grids in 2d. On 2d cartesian grids, only the level changes;
+   - with wall sources (`V`) on the inclined faces of curvilinear grids;
+   - with viscous fluxes and walls, if heat conduction near the walls matters;
+   - with an obstacle against a periodic boundary on one side only, or a thin one (5 points or less) against
+     another boundary.
+
+   The `vorticity` saved on curvilinear grids was also wrong. The other fields were not affected.
+
+- Fixed the location of the sources with time `evolution` in 3d: the energy was not introduced around `origin`, but
+  along the edge of the domain. The radiated pressure is now that of the theory (0.2 % in 2d and 3d).
+- Fixed the amplitude of these sources on curvilinear grids. It was multiplied by the jacobian of the
+  transformation: 4 times too high for a grid contracted by 2 in 2d.
+- The amplitude of these sources no longer depends on the time step. It was too high by 46 % with 20 time
+  steps per period, 23 % with 50, and 3 % with 200. **The level of existing simulations changes accordingly.**
+  Evolutions that are maximum at `t = 0`, such as a constant, are now accepted.
+- Fixed the vorticity on curvilinear grids.
+- The velocity of wall sources follows the normal of the face on curvilinear grids, and not the axis of the
+  grid. Their profile follows the length of the face.
+- With viscous fluxes, walls are now adiabatic: no heat flows through them. Nothing was imposed before, and
+  temperature differences between walls decreased 1.5 to 2.5 times too slowly.
+- Without viscous fluxes, the fluid also slips where two obstacles are flush. Results no longer depend on the way
+  a shape is divided into obstacles.
+- Fixed the subdomains with an obstacle of 5 points or less against a boundary: some points were not computed.
+- An error is raised for the geometries that can't be computed: obstacle against a periodic boundary that does not
+  continue on the other side, obstacles that are side by side without a common line of points, or
+  that contain each other in some cases. Only a message was displayed, or nothing at all. To build a
+  shape with several obstacles, make them share a line of points (a plane in 3d).
+- An error is raised if a curvilinear transformation folds the grid, or is not periodic along a periodic axis.
+
 Version 1.2.0
 =============
 

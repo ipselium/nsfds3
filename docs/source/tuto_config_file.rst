@@ -195,6 +195,7 @@ The behaviour of the fluid at the walls (`W`) depends on `viscous fluxes`:
 - with `viscous fluxes = False`, the fluid slips along the walls: only the velocity normal to the
   wall is cancelled. A plane wave propagates in a duct without loss.
 - with `viscous fluxes = True`, the fluid sticks to the walls: the whole velocity is cancelled.
+  The walls are adiabatic: no heat flows through them.
   The grid must be fine enough to describe the viscous boundary layers. Otherwise, the waves are slowed
   down and damped too much in narrow ducts.
 
@@ -281,6 +282,10 @@ In this example, two `sources` are specified for a 2d configuration:
 	* the second one is located at `(120, 80)` with an amplitude of `2e4` Pa, a width of `4` m, and a time evolution specified by the `sine` function that must be defined in the file given by `file` (section *[geometry]*).
 
 If `evolution` is not provided, sources are initial pressure pulses.
+
+With `evolution`, `S0` is the pressure that the source introduces at its center between `t = 0` and the first maximum
+of the evolution, if nothing propagates in the meantime. The amplitude of the radiated wave is thus different from `S0`:
+it depends on the frequency and on the width of the source.
 
 An annular source is obtained with a radius `R` and a global order `k` of 2 (or any other
 even number). With the default value `k = 1`, `R` only changes the amplitude of the source::

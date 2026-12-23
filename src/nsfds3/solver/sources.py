@@ -380,18 +380,37 @@ class Source:
         else:
             raise ValueError('Wrong evolution type')
 
-        # Integral of the time evolution to evaluate energy per dt to 
-        # introduce into the system. if nt <= 10, do not calculate I.
-        if len(t) < 11:
-            self.I = 1.
-        else:
-            peaks, *_  = find_peaks(abs(self.evolution))
-            if len(peaks) != 0:
-                s = slice(0, peaks[0])
-            else:
-                s = slice(0, abs(self.evolution).argmax())
+        self.I = self._integrate(t)
 
-            self.I = trapezoid(abs(self.evolution)[s], t[s])
+    def _integrate(self, t):
+        """Return the integral of abs(evolution) up to its first maximum, by which the source is
+        normalized: the source then introduces a pressure S0 between t=0 and this maximum.
+
+        Note
+        ----
+        The maximum is generally located between two points of the time axis. Its position is
+        estimated with a parabola, for the amplitude not to depend on the time step.
+        """
+        # if nt <= 10, do not calculate I.
+        if len(t) < 11:
+            return 1.
+
+        evolution = abs(self.evolution)
+        peaks, *_ = find_peaks(evolution)
+        idx = int(peaks[0]) if len(peaks) else int(evolution.argmax())
+        I = trapezoid(evolution[:idx + 1], t[:idx + 1])
+
+        if len(peaks):
+            left, peak, right = evolution[idx - 1:idx + 2]
+            curv = left - 2 * peak + right
+            shift = 0.5 * (left - right) / curv if curv < 0 else 0.
+            I += shift * (t[1] - t[0]) * peak
+
+        # Evolution is maximum at t=0 (constant, decreasing...): use the whole signal
+        if I <= 0:
+            I = trapezoid(evolution, t)
+
+        return I if I > 0 else 1.
 
     def __str__(self):
         s = f'{self.tag.title()} Source @ {self.origin} '

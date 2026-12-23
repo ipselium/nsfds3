@@ -303,6 +303,62 @@ class NarrowGaps(unittest.TestCase):
                     self.assertGreaterEqual(len(CartesianGrid((256, 256), bc='WWWW', obstacles=func((256, 256))).obstacles), 0)
 
 
+class InvalidGeometries(unittest.TestCase):
+    """Domains that can't be computed properly must be refused, the others must be right."""
+
+    def grid(self, *obstacles, bc='WWWW', shape=(60, 58)):
+        return CartesianGrid(shape, steps=(1., ) * len(shape), bc=bc,
+                             obstacles=[Obstacle(*obs, env=shape, bc='WW' * len(shape)) for obs in obstacles])
+
+    def test_thin_obstacle_against_a_boundary(self):
+        """All the points of the fluid must be computed along each axis."""
+        for size in range(2, 8):
+            for origin in ((20, 0), (20, 58 - size)):
+                msh = self.grid((origin, (15, size)))
+                count = np.zeros((2, *msh.shape), dtype=int)
+                for i, domains in enumerate((msh.xdomains, msh.ydomains)):
+                    for d in domains:
+                        count[(i, *d.sn)] += 1
+                np.testing.assert_array_equal(count[0], count[1])
+                self.assertEqual(count.max(), 1)
+                self.assertEqual((count[0] == 0).sum(), 13 * (size - 1))
+
+    def test_periodic_boundary(self):
+        for obs in (((0, 20), (12, 10)), ((48, 20), (12, 10)), ((20, 0), (12, 10))):
+            with self.assertRaises(GridError):
+                self.grid(obs, bc='PPPP')
+        self.grid(((54, 20), (6, 10)), ((0, 20), (6, 10)), bc='PPPP')
+
+    def test_overlapping_obstacles(self):
+        for obs in ((((13, 13), (17, 10)), ((13, 13), (9, 24))),        # one contains a part of the faces of the other
+                    (((13, 13), (17, 10)), ((13, 23), (9, 14)))):       # no common point
+            with self.assertRaises(GridError):
+                self.grid(*obs)
+
+    def test_flush_obstacles(self):
+        """Results must not depend on the way a shape is divided into obstacles."""
+        p = np.meshgrid(np.arange(60) - 36, np.arange(58) - 38, indexing='ij')
+        p = 100 * np.exp(-(p[0] ** 2 + p[1] ** 2) / 18)
+        for viscous in (False, True):
+            out = []
+            for obs in ((((13, 13), (17, 10)), ((13, 22), (9, 15))), (((13, 13), (9, 24)), ((21, 13), (9, 10)))):
+                cfg = simple_cfg((60, 58), 'WWWW', solver=f'viscous fluxes={viscous}\ncfl=0.4\n')
+                solver = cFdtd(cfg, self.grid(*obs), Fields(p=p.copy()))
+                advance(solver, cfg, 100)
+                out.append(acoustic_pressure(solver))
+            fluid = np.ones((60, 58), dtype=bool)
+            fluid[14:29, 14:22] = fluid[14:21, 14:36] = False
+            self.assertGreater(abs(out[0]).max(), 1)
+            self.assertLess(abs(out[0] - out[1])[fluid].max(), 1e-8)
+
+    def test_curvilinear_transformation(self):
+        for bc, func in (('PPWW', lambda x, y: (0.9 * x, y.copy())),        # not periodic
+                         ('WWPP', lambda x, y: (x + 0.1 * y, y.copy())),
+                         ('WWWW', lambda x, y: (np.sin(x / 5), y.copy()))):   # folded
+            with self.assertRaises(GridError):
+                CurvilinearGrid((60, 58), steps=(1., 1.), bc=bc, curvfunc=func)
+
+
 class CurvilinearObstacles(unittest.TestCase):
 
     @staticmethod
@@ -529,6 +585,32 @@ class WallSource(unittest.TestCase):
         self.assertGreater(tukey, 1.05 * sine)
 
 
+    def test_curvilinear_direction(self):
+        """Velocity follows the normal of the face, not the axis of the grid."""
+        c, s = np.cos(0.6), np.sin(0.6)
+        cases = (((41, 41), lambda x, y: (x + 0.8 * y, y.copy()), (1, -0.8)),
+                 # This face is along the physical x-axis
+                 ((41, 41), lambda x, y: (-y, x.copy()), (0, 1)),
+                 ((35, 35, 35), lambda x, y, z: (c * x - s * y, s * x + c * y, z + 0.5 * x), (c, s, 0)))
+        for shape, func, normal in cases:
+            ndim = len(shape)
+            obs = Obstacle((12, ) * ndim, (11, ) * ndim, env=shape, bc='WV' + 'WW' * (ndim - 1))
+            obs.face_right.set_source(lambda t: np.full_like(t, 100.), profile='tukey')
+            cfg = simple_cfg(shape, 'WW' * ndim)
+            msh = CurvilinearGrid(shape, steps=(1., ) * ndim, bc='WW' * ndim, obstacles=[obs], curvfunc=func)
+            for face in msh.obstacles.faces:
+                if face.bc == 'V':
+                    face.source_evolution = face.source_function(np.arange(200) * cfg.dt)
+            solver = cFdtd(cfg, msh, Fields())
+            cfg.sol.it = 1
+            solver.efluxes_integrate()
+            i = (22, ) + (17, ) * (ndim - 1)
+            momentum = np.array([getattr(solver, name)[i] for name in ('ru', 'rv', 'rw')[:ndim]])
+            expected = np.array(normal) / np.linalg.norm(normal)
+            with self.subTest(normal=normal):
+                np.testing.assert_allclose(momentum * cfg.tp.c0 / 100, expected, atol=2e-3)
+
+
 class HeatFlux(unittest.TestCase):
     """Heat fluxes on sheared grids."""
 
@@ -591,6 +673,46 @@ class HeatFlux(unittest.TestCase):
             for axis in range(3):
                 *_, out = self.variation(func, axis)
                 self.assertLess(abs(out - out2d)[s].max(), 1e-5 * abs(out2d[s]).max())
+
+
+class AdiabaticWalls(unittest.TestCase):
+    """With viscous fluxes, no heat flows through the walls."""
+
+    def decay(self, axis, ndim=2, curvilinear=False, options='selective filter=False\n'):
+        """Return the measured and expected amplitudes of a temperature mode between 2 walls."""
+        n, h, nt = 41, 1e-6, 1000
+        shape = tuple(n if i == axis else 13 for i in range(ndim))
+        bc = ''.join('WW' if i == axis else 'PP' for i in range(ndim))
+        cfg = simple_cfg(shape, bc, steps=(h, ) * ndim, solver='shock capture=False\n' + options)
+        args = dict(steps=(h, ) * ndim, bc=bc)
+        if curvilinear:         # Irregular grid
+            msh = CurvilinearGrid(shape, origin=(0, 0), curvfunc=lambda x, y: (x + 2 * h * np.sin(np.pi * x / (n - 1) / h) ** 2, y.copy()), **args)
+            pos = msh.xp / h
+        else:
+            msh = CartesianGrid(shape, **args)
+            pos = np.meshgrid(*[np.arange(i) for i in shape], indexing='ij')[axis]
+        k = np.pi / (n - 1)
+        r = cfg.tp.p0 / cfg.tp.R / (cfg.tp.T0 + np.cos(k * pos))
+        fields = {name: np.zeros(shape) for name in ('ru', 'rv', 'rw')[:ndim]}
+        solver = cFdtd(cfg, msh, OldFields(r=r, re=np.full(shape, cfg.tp.p0 / (cfg.tp.gamma - 1)), **fields))
+        advance(solver, cfg, nt)
+        temp = np.array(solver.p) / np.array(solver.r) / cfg.tp.R - cfg.tp.T0
+        line = tuple(slice(None) if i == axis else 6 for i in range(ndim))
+        temp, pos = temp[line], pos[line]
+        alpha = cfg.tp.k / cfg.tp.rho0 / cfg.tp.Cp
+        amplitude = np.linalg.lstsq(np.vstack([np.cos(k * pos), np.ones(n)]).T, temp, rcond=None)[0][0]
+        return amplitude, np.exp(-alpha * (k / h) ** 2 * nt * cfg.dt)
+
+    def test_decay(self):
+        for kwargs in (dict(axis=0), dict(axis=1), dict(axis=2, ndim=3)):
+            with self.subTest(**kwargs):
+                measured, expected = self.decay(**kwargs)
+                self.assertAlmostEqual(measured, expected, delta=0.01)
+
+    def test_decay_with_filter(self):
+        for curvilinear in (False, True):
+            measured, expected = self.decay(0, curvilinear=curvilinear, options='')
+            self.assertAlmostEqual(measured, expected, delta=0.02)
 
 
 class Resume(unittest.TestCase):
@@ -709,6 +831,18 @@ class GridBackup(unittest.TestCase):
         FDTD(cfg, msh, quiet=True).run()
         self.assertTrue(build_mesh(self.make(directory, 1, bc='PPWW')).periodic_metrics)
 
+    def test_wrong_domains(self):
+        """Wrong grids of nsfds3 <= 1.2.0 are generated again, the others are still used."""
+        directory = tempfile.mkdtemp(dir=_HOME.name)
+        cfg = self.make(directory, 1)
+        FDTD(cfg, build_mesh(cfg), quiet=True).run()
+        for effect, calls in ((None, 0), (GridError, 1)):
+            cfg = self.make(directory, 1)
+            with (mock.patch.object(CurvilinearGrid, 'check_domains', side_effect=effect),
+                  mock.patch.object(CurvilinearGrid, 'from_cfg', wraps=CurvilinearGrid.from_cfg) as new):
+                build_mesh(cfg)
+            self.assertEqual(new.call_count, calls)
+
 
 class DiskFull(unittest.TestCase):
 
@@ -809,6 +943,50 @@ class Sources(unittest.TestCase):
         self.assertTrue(np.isfinite(p).all())
         self.assertGreater(abs(p).max(), 1e-3)
 
+    def field(self, ndim, scale=None, n=30):
+        """Pressure radiated by a source with time evolution. The grid is contracted by scale."""
+        shape, size = (31, ) * ndim, 'xyz'[:ndim]
+        step = 0.5 if scale is None else 0.5 / scale
+        cfl = 0.5 if scale is None else 0.5 * scale
+        cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps={(step, ) * ndim}\nbc={"WW" * ndim}\n'
+                       f'[solver]\nnt=100\ncfl={cfl}\nviscous fluxes=False\n[sources]\non=True\norigin={(12, 15, 18)[:ndim]}\nS0=100.\n'
+                       + ''.join(f'B{ax}=2.\n' for ax in size) + 'evolution=(100., )\n')
+        args = dict(steps=(step, ) * ndim, bc='WW' * ndim)
+        if scale is None:
+            msh = CartesianGrid(shape, **args)
+        else:
+            msh = CurvilinearGrid(shape, curvfunc=lambda *x: tuple(scale * v for v in x), **args)
+        solver = FDTD(cfg, msh, quiet=True).csolver
+        advance(solver, cfg, n)
+        return acoustic_pressure(solver)
+
+    def test_curvilinear(self):
+        """Level does not depend on the jacobian of the transformation."""
+        for ndim in (2, 3):
+            ref, p = self.field(ndim), self.field(ndim, scale=0.5)
+            self.assertLess(abs(p - ref).max(), 1e-5 * abs(ref).max())
+
+    def test_location(self):
+        """The source must be where it is asked for, in 2d and 3d."""
+        for ndim in (2, 3):
+            p = self.field(ndim, n=3)
+            self.assertEqual(np.unravel_index(abs(p).argmax(), p.shape), (12, 15, 18)[:ndim])
+            self.assertGreater(abs(p).max(), 1)
+
+    def test_normalization(self):
+        """Level does not depend on the time step."""
+        f = 50.
+        for n, eps in ((10, 0.05), (20, 0.02), (33, 0.01), (50, 0.005), (200, 1e-3)):
+            s = Source((0, 0), evolution=f)
+            s.set_evolution(np.arange(5 * n) / f / n)
+            self.assertAlmostEqual(s.I * 2 * np.pi * f, 1, delta=eps)
+        # Evolutions that are maximum at t=0
+        t = np.linspace(0, 1, 101)
+        for func, expected in ((np.ones_like, 1), (lambda t: 1 - t, 0.5), (np.zeros_like, 1)):
+            s = Source((0, 0), evolution=func)
+            s.set_evolution(t)
+            self.assertAlmostEqual(s.I, expected)
+
     def test_fd_coefficients(self):
         for value, expected in zip(fd_coefficients().values(), (1/12, -2/3, 2/3, -1/12)):
             self.assertAlmostEqual(value, expected)
@@ -898,6 +1076,29 @@ class Vorticity(unittest.TestCase):
             solver.vrt_update()
             for name, value in expected.items():
                 self.assertLess(abs(np.array(getattr(solver, name)) - value).max(), 1e-4)
+
+
+    def test_curvilinear(self):
+        c, s = np.cos(0.5), np.sin(0.5)
+        funcs = {2: (lambda x, y: (0.5 * x, 0.5 * y), lambda x, y: (c * x - s * y, s * x + c * y)),
+                 3: (lambda x, y, z: (0.5 * x, 0.7 * y, 0.9 * z),
+                     lambda x, y, z: (x + 0.1 * np.sin(y), y + 0.1 * np.sin(z), z + 0.1 * np.sin(x)))}
+        for shape in ((60, 56), (40, 38, 36)):
+            n = len(shape)
+            for func in funcs[n]:
+                msh = CurvilinearGrid(shape, steps=(0.1, ) * n, bc='WW' * n, curvfunc=func)
+                x = msh.paxis
+                fields = dict(r=np.ones(shape), ru=np.sin(x[1]), rv=np.cos(x[0]), re=np.full(shape, 2.5e5))
+                expected = {'wz': -np.sin(x[0]) - np.cos(x[1])}
+                if n == 3:
+                    fields['ru'] = fields['ru'] + x[2] ** 2
+                    fields['rw'] = np.sin(x[0]) * np.cos(x[1])
+                    expected['wx'] = -np.sin(x[0]) * np.sin(x[1])
+                    expected['wy'] = 2 * x[2] - np.cos(x[0]) * np.cos(x[1])
+                solver = cFdtd(simple_cfg(shape, 'WW' * n, steps=(0.1, ) * n), msh, OldFields(**fields))
+                solver.vrt_update()
+                for name, value in expected.items():
+                    self.assertLess(abs(np.array(getattr(solver, name)) - value).max(), 1e-4)
 
 
 class Filters(unittest.TestCase):

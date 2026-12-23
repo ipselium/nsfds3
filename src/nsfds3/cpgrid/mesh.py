@@ -34,6 +34,7 @@ from rich import print
 from nsfds3.cpgrid.cdomain import ComputationDomains
 from nsfds3.cpgrid.geometry import ObstacleSet
 from nsfds3.cpgrid import utils
+from nsfds3.cpgrid.utils import GridError
 import nsfds3.graphics as graphics
 
 from libfds.cmaths import curvilinear2d_trans, curvilinear3d_trans
@@ -49,9 +50,16 @@ def _restore_wall_sources(msh, obstacles):
 
 
 def _is_up_to_date(msh, curvfunc):
-    """Report whether a mesh loaded from a file still corresponds to the curvilinear transformation.
+    """Report whether a mesh loaded from a file is valid, and still corresponds to the curvilinear transformation.
 
     The configuration only refers to the transformation by its name: its code may have changed."""
+
+    # Meshes made by nsfds3 <= 1.2.0 were not all checked
+    try:
+        msh.check_domains()
+    except GridError:
+        return False
+
     if curvfunc is None:
         return True
 
@@ -75,7 +83,7 @@ def build_mesh(cfg):
                     print(f'Got [bold bright_cyan]existing {type(msh).__name__}[/] for this configuration. Skip grid generation...')
                 return msh
             if not cfg.quiet:
-                print('[bold bright_magenta]Curvilinear transformation or metrics have changed. Grid is generated again...')
+                print('[bold bright_magenta]Existing grid is wrong, or curvilinear transformation has changed. Grid is generated again...')
 
     if getattr(cfg.geo, 'curvfunc', None):
         return CurvilinearGrid.from_cfg(cfg)
@@ -187,6 +195,10 @@ class CartesianGrid:
         self.ydomains = self._computation_domains.ydomains
         if self.ndim == 3:
             self.zdomains = self._computation_domains.zdomains
+
+    def check_domains(self):
+        """Raise GridError if the domain can't be computed with these subdomains."""
+        self._computation_domains.check()
 
     @property
     def stretched_axis(self):
@@ -406,13 +418,29 @@ class CurvilinearGrid(CartesianGrid):
         if self.ndim == 3:
             x, y, z = np.meshgrid(self.x, self.y, self.z, indexing='ij')
             self.xp, self.yp, self.zp = self.curvfunc(x, y, z)
+            self._check_periodicity((self.xp, self.yp, self.zp), (x, y, z))
             J = self._curvilinear_trans(curvilinear3d_trans, (self.xp, self.yp, self.zp), (x, y, z))
             self.J, self.dx_du, self.dx_dv, self.dx_dw, self.dy_du, self.dy_dv, self.dy_dw, self.dz_du, self.dz_dv, self.dz_dw = J
         else:
             x, y = np.meshgrid(self.x, self.y, indexing='ij')
             self.xp, self.yp = self.curvfunc(x, y)
+            self._check_periodicity((self.xp, self.yp), (x, y))
             J = self._curvilinear_trans(curvilinear2d_trans, (self.xp, self.yp), (x, y))
             self.J, self.dx_du, self.dx_dv, self.dy_du, self.dy_dv = J
+
+        if not (np.min(self.J) > 0 or np.max(self.J) < 0):
+            raise GridError('Curvilinear transformation folds the grid: its jacobian must not change sign')
+
+    def _check_periodicity(self, pcoords, ncoords, ratio=3):
+        """The displacement of the points must be periodic along the periodic axes : it can't change more
+        between the last point and the first one than between two consecutive points."""
+        for ax in (i for i in range(self.ndim) if self.bc[2*i] == 'P'):
+            for p, n in zip(pcoords, ncoords):
+                shift = p - n
+                jump = np.abs(shift.take(0, axis=ax) - shift.take(-1, axis=ax)).max()
+                if jump > ratio * np.abs(np.diff(shift, axis=ax)).max() + 1e-6 * min(self.steps):
+                    raise GridError(f"Curvilinear transformation is not periodic along {'xyz'[ax]}: the displacement "
+                                    "of the points must be the same on both sides of a periodic domain")
 
     def check_metrics(self, rtol=1e-8):
         """Check metrics."""

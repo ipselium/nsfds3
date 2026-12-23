@@ -137,16 +137,12 @@ class ComputationDomains:
         bounds = tuple(b for b in self.bounds.faces if b.bc in self._BC_U)
 
         for f in self.obstacles.uncentered + bounds:
-            fbox = f.box(self._midstencil)
-            base = numpy.zeros(fbox.size, dtype=numpy.int8)
-            base[(slice(None), ) * self.ndim] = self._mask[f.base_slice + (f.axis, )] == 0
-            if f.inner:
-                base[self._mask[fbox.sn + (f.axis, )] == 1] = f.normal * self.stencil
-                base[base == 1] = 0
-            else:
-                base[self._mask[fbox.sn + (f.axis, )] == 1] *= f.normal * self.stencil
-                base[base == 0] = 1
-            self._mask[fbox.sn + (f.axis, )] *= base
+            mask = self._mask[f.box(self._midstencil).sn + (f.axis, )]
+            # Points that already belong to an obstacle, or to its uncentered area, are left unchanged
+            free = mask == 1
+            if not f.inner:
+                free &= self._mask[f.base_slice + (f.axis, )] == 0
+            mask[free] = f.normal * self.stencil
 
     def get_cuboids(self, mask, ax=-1, N=-1):
         """Return a list of dictionnaries containing cuboid parameters.
@@ -210,8 +206,12 @@ class ComputationDomains:
             self.domains.append(getattr(self, f'{ax}domains'))
         self.cdomains = min(domains, key=len)
 
-        if not self.is_valid:
-            print("Computation domain seems not to be valid.")
+        self._check_domains()
+
+    def check(self):
+        """Raise GridError if the domain can't be computed with these subdomains."""
+        self._check_gaps()
+        self._check_domains()
 
     def _check_gaps(self):
         """Uncentered schemes must not read values inside another obstacle, or beyond the bounds."""
@@ -224,6 +224,11 @@ class ComputationDomains:
             solid[obs.sn] = True
 
         for ax, size in enumerate(self.shape):
+            # No boundary condition would be applied on the part of the boundary where the fluid faces the obstacle
+            if self.bc[2 * ax] == 'P' and (solid.take(0, axis=ax) != solid.take(-1, axis=ax)).any():
+                raise GridError(f"Obstacle against a periodic boundary along {'xyz'[ax]}: it must continue on "
+                                f"the other side of the domain, or be at least {self.stencil} points away")
+
             # Positions of the first and last points of the fluid along each line, walls of the obstacles included
             lines = numpy.moveaxis(solid, ax, -1)
             edges = numpy.diff(numpy.pad(~lines, [(0, 0)] * (self.ndim - 1) + [(1, 1)]).astype(numpy.int8), axis=-1)
@@ -232,8 +237,6 @@ class ComputationDomains:
             first = numpy.maximum(start[:, -1] - 1, 0)
             last = numpy.minimum(stop[:, -1], size - 1)
             narrow = last - first + 1 < self.stencil
-            if self.bc[2 * ax] == 'P':      # See _check_uncentered
-                narrow &= (start[:, -1] > 0) & (stop[:, -1] < size)
             if narrow.any():
                 i = numpy.flatnonzero(narrow)[0]
                 loc = [int(n) for n in start[i, :-1]]
@@ -241,6 +244,41 @@ class ComputationDomains:
                 raise GridError(f"Obstacle too close to another one, or to a boundary, along {'xyz'[ax]}: "
                                 f"at least {self.stencil} points are required between them, walls included "
                                 f"[{last[i] - first[i] + 1} points at ({', '.join(str(n) for n in loc)})]")
+
+    def _check_domains(self):
+        """Each point must be computed once along each direction, from points that are also computed."""
+
+        solid = numpy.zeros(self.shape, dtype=bool)
+        for obs in self.obstacles:
+            solid[obs.sn] = True
+
+        computed = None
+        for ax, domains in enumerate(self.domains):
+            count = numpy.zeros(self.shape, dtype=numpy.int16)
+            for d in domains:
+                count[d.sn] += 1
+            if computed is None:
+                computed = count > 0
+            wrong = (count > 1) | ((count > 0) != computed) | ((count == 0) & ~solid)
+
+            for d in domains:
+                first, last = d.cn[ax]
+                if d.tag == 'p':
+                    indices = numpy.arange(first, max(first + self.stencil, last + self._midstencil + 1))
+                elif d.tag == 'm':
+                    indices = numpy.arange(min(last - self.stencil + 1, first - self._midstencil), last + 1)
+                else:
+                    indices = numpy.arange(first - self._midstencil, last + self._midstencil + 1)
+                if d.tag == 'P':
+                    indices = numpy.unique(indices % self.shape[ax])
+                lines = numpy.moveaxis(computed[d.sn[:ax] + (slice(None), ) + d.sn[ax + 1:]], ax, 0)
+                if indices[0] < 0 or indices[-1] >= self.shape[ax] or not lines[indices].all():
+                    wrong[d.sn] = True
+
+            if wrong.any():
+                loc = ', '.join(str(int(n)) for n in numpy.argwhere(wrong)[0])
+                raise GridError(f"Domain can't be computed along {'xyz'[ax]} near ({loc}): "
+                                "check that the obstacles neither overlap nor contain each other")
 
     def _check_uncentered(self, cuboid, ax, name):
         """Uncentered schemes can't cross periodic boundaries."""
