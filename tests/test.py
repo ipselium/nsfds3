@@ -24,11 +24,13 @@ The module `data` provides some helper class or function to retrieve data from n
 """
 
 
+import pathlib
+
 from nsfds3.graphics import MPLViewer
 from nsfds3.solver import CfgSetup
-from pathlib import Path
 
-filename = Path('pulse_2d.conf')
+# Run pulse2d.py first to create the data
+filename = pathlib.Path(__file__).parent / 'configurations/base_2d.conf'
 
 cfg2d = CfgSetup(filename)
 

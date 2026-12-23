@@ -511,10 +511,11 @@ class SourceSet:
         origin = tuple(tuple(c) for c in origin)
 
         # is length ok and location in the domain ?
+        # An empty tuple stands for no source (as for the probes)
         if hasattr(self, '_origin'):
-            ndims = (2, 3) if self._flat else (self._ndim, )
+            ndims = (0, 2, 3) if self._flat else (0, self._ndim)
         else:
-            ndims = (self._ndim, )
+            ndims = (0, self._ndim)
         for i, loc in enumerate(origin):
             if len(loc) not in ndims:
                 raise ValueError(f"SourceSet.origin: tuples of length {'|'.join(str(c) for c in ndims)} expected")

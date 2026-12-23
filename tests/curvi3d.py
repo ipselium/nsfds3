@@ -25,6 +25,8 @@ The module `data` provides some helper class or function to retrieve data from n
 
 
 
+import pathlib
+
 from nsfds3.cpgrid import build_mesh
 from nsfds3.solver import CfgSetup, FDTD
 
@@ -32,7 +34,7 @@ from nsfds3.solver import CfgSetup, FDTD
 # 600 Mo de ram pour cfg.shape = 140, 128, 96 = 
 # 13 Go de ram pour cfg.shape = 800, 800, 100
 
-cfgfile = 'configurations/curvi_3d.conf'
+cfgfile = pathlib.Path(__file__).parent / 'configurations/curvi_3d.conf'
 
 cfg = CfgSetup(cfgfile)
 msh = build_mesh(cfg)

@@ -341,6 +341,43 @@ class CurvilinearObstacles(unittest.TestCase):
                 self.assertEqual('time step may be too large' in out.getvalue(), expected)
 
 
+class Configurations(unittest.TestCase):
+    """Configuration files provided in the repository."""
+
+    root = pathlib.Path(__file__).parent.parent
+
+    def test_no_source(self):
+        """An empty origin stands for no source, and can be written and read again."""
+        for sources in ('on=()\norigin=((),)\n', 'on=False\norigin=()\nS0=()\n', 'on=True\norigin=()\n'):
+            with self.subTest(sources=sources):
+                cfg = make_cfg(f'[geometry]\nshape=(40, 40)\nsteps=(1., 1.)\nbc=WWWW\n[sources]\n{sources}')
+                self.assertEqual(len(cfg.src), 0)
+                cfg.write(cfg.path / 'again.conf')
+                self.assertEqual(len(CfgSetup(cfg.path / 'again.conf').src), 0)
+
+    def test_files(self):
+        """Files must be loaded, and must not contain any option that would be silently ignored."""
+        confs = [*self.root.glob('tests/configurations/*.conf'), *self.root.glob('docs/source/examples/*.conf')]
+        if not confs:
+            self.skipTest('configuration files are not distributed')
+        reference = ConfigParser(allow_no_value=True)
+        make_cfg('').write(pathlib.Path(_HOME.name) / 'reference.conf')
+        reference.read(pathlib.Path(_HOME.name) / 'reference.conf')
+        for conf in confs:
+            with self.subTest(conf=conf.name):
+                directory = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name)) / 'conf'    # Data are created there
+                directory.mkdir()
+                shutil.copy(conf, directory)
+                cfg = CfgSetup(directory / conf.name)
+                args, kwargs = cfg.geo.args
+                CartesianGrid(*args, **{k: v for k, v in kwargs.items() if k != 'curvfunc'})
+                parser = ConfigParser(allow_no_value=True)
+                parser.read(conf)
+                unknown = [(s, k) for s in parser.sections() for k in parser[s]
+                           if not reference.has_option(s, k)]
+                self.assertEqual(unknown, [])
+
+
 class SmallFixes(unittest.TestCase):
 
     def test_mp(self):

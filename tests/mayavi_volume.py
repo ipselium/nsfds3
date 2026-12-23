@@ -1,3 +1,5 @@
+import pathlib
+
 import numpy as np
 from nsfds3.utils import get_objects
 from nsfds3.utils.data import Hdf5Wrapper
@@ -6,7 +8,7 @@ import vtk
 from tvtk.tools import visual
 
 
-cfg, msh = get_objects('configurations/data/', 'curvi_3d')
+cfg, msh = get_objects(pathlib.Path(__file__).parent / 'configurations/data', 'curvi_3d')
 with Hdf5Wrapper(cfg.files.data_path) as file:
     p3d = np.array(file.get('p', iteration=0))
 

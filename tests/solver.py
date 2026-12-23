@@ -27,10 +27,12 @@ DOCSTRING
 """
 
 
+import pathlib
+
 from nsfds3.cpgrid import build_mesh
 from nsfds3.solver import CfgSetup, FDTD
 
-cfgfile = 'configurations/base_2d.conf'
+cfgfile = pathlib.Path(__file__).parent / 'configurations/base_2d.conf'
 
 cfg = CfgSetup(cfgfile)
 msh = build_mesh(cfg)

@@ -21,6 +21,7 @@ Next version
 - A warning is displayed if the time step is too large for a curvilinear grid.
 - `mp = False` now limits the simulation to one thread. This option had no effect.
 - An error is raised if the configuration file is not found.
+- An empty `origin` in the `[sources]` section now stands for no source, instead of raising an error.
 - The number of threads is chosen again every 500 iterations: a machine that is busy when the
   simulation starts no longer slows down the whole simulation.
 
