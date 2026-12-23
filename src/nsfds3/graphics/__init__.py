@@ -34,7 +34,7 @@ Example
 ::
 
     from nsfds3.graphics import MPLViewer
-    from nsfds3.utils import CfgSetup
+    from nsfds3.solver import CfgSetup
 
     filename = 'reference.conf'
     cfg = CfgSetup(filename)

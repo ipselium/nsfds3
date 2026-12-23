@@ -58,7 +58,7 @@ class FDTD:
     ics: CustomInitialConditions
         Custom Initial conditions
     quiet: bool
-        If True, display informations on the standard output
+        If True, do not display informations on the standard output
     timings: bool
         If True, display complete timings during the simulation
     overwrite: bool

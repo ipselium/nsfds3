@@ -67,12 +67,10 @@ class CustomInitialConditions:
 
     ::
 
-        class Ring(CustomInitialConditions):
+        class Pulse(CustomInitialConditions):
 
             def __post_init__(self):
-                origin = 100, 100
-                k = 12
-                self.p = self.super_gaussian(origin, k=12)
+                self.p = self.super_gaussian(origin=(100, 100), S0=100)
     """
 
     varnames = ('p', 'vx', 'vy', 'vz')
@@ -156,20 +154,41 @@ class CustomInitialConditions:
             print(f'[bold bright_cyan]Fields at iteration {self.cfg.sol.itmax}/{self.cfg.sol.nt} loaded!')
 
     def super_gaussian(self, origin, kx=2, ky=2, kz=2, k=1,
-                                     Bx=None, By=None, Bz=None, Rx=0):
+                                     Bx=None, By=None, Bz=None, Rx=0, S0=1):
+        """Return a super gaussian distribution on the grid.
 
+        Parameters
+        ----------
+        origin: tuple
+            Indices of the center of the distribution.
+        kx, ky, kz, k: float, optional
+            Orders of the distribution. 2 by default for each axis and 1 for global.
+        Bx, By, Bz: float, optional
+            Half widths at half maximum in m. Bx is 5 spatial steps by default. By and Bz are Bx by default.
+        Rx: float, optional
+            Radius following x for annular distribution.
+        S0: float, optional
+            Amplitude. 1 by default.
+
+        Returns
+        -------
+        numpy.ndarray
+            Array of the same shape as the grid.
+        """
         if len(origin) != self.msh.ndim:
-            raise ValueError(f'origin must be length {self.msh.origin} tuple')
+            raise ValueError(f'origin must be length {self.msh.ndim} tuple')
 
         Bx = Bx if Bx else self.msh.dx * 5
         By = By if By else Bx
 
         if self.msh.ndim == 3:
             Bz = Bz if Bz else Bx
-            return super_gaussian3d(*self.msh.paxis,
-                                    *origin, kx, ky, kz, k, Bx, By, Bz, Rx)
+            return numpy.asarray(super_gaussian3d(*self.msh.paxis, *origin, S0=S0,
+                                                  kx=kx, ky=ky, kz=kz, k=k,
+                                                  Bx=Bx, By=By, Bz=Bz, Rx=Rx))
 
-        return super_gaussian2d(*self.msh.paxis, *origin, kx, ky, k, Bx, By, Rx)
+        return numpy.asarray(super_gaussian2d(*self.msh.paxis, *origin, S0=S0,
+                                              kx=kx, ky=ky, k=k, Bx=Bx, By=By, Rx=Rx))
 
     def check(self):
         """Check that initial conditions are valid ones."""
@@ -227,9 +246,6 @@ class CustomInitialConditions:
 
     def __repr__(self):
         return str(self)
-
-
-CustomInitialConditions.super_gaussian.__doc__ = super_gaussian3d.__doc__
 
 
 class Source:

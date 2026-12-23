@@ -5,7 +5,7 @@ Welcome to nsfds3's documentation!
 .. image:: https://badge.fury.io/py/nsfds3.svg
    :target: https://badge.fury.io/py/nsfds3.svg
 
-.. image:: images/nsfds3.png
+.. image:: images/nsfds2.png
 
 .. toctree::
    :caption: Quickstart

@@ -40,7 +40,7 @@ The `solver` package contains the following main objects:
    msh = build_mesh(cfg)
 
    # Create and run simulation
-   fdtd = FDTD(msh, cfg)
+   fdtd = FDTD(cfg, msh)
    fdtd.run()
 
    # Show result

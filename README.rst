@@ -4,7 +4,7 @@ Introducing nsfds3
 |Pypi| |Licence| |DOI|
 
 
-.. image:: https://github.com/ipselium/nsfds3/blob/master/docs/source/images/nsfds3.png
+.. image:: https://github.com/ipselium/nsfds3/raw/master/docs/source/images/nsfds2.png
 
 
 **nsfds3** is 3D Navier-Stokes Solver that uses Finite Difference Time Domain method.

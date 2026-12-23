@@ -5,7 +5,7 @@ Configuration file
 Introduction
 ============
 
-**nsfds3** usually use a configuration file to setup all simulation parameters. 
+**nsfds3** usually uses a configuration file to setup all simulation parameters. 
 This file can contain the following entries.
 
 ::
@@ -43,8 +43,8 @@ This file can contain the following entries.
    bz stretch factor = 2             # Factor of the grid stretching in the BZ
 
    [probes]
-   variables = ()                    # field to get value from.
-   locations = ()                       # Probe locations. Must be tuple of tuples
+   variables = ()                    # Not used yet: probes record the pressure
+   locations = ()                    # Probe locations. Must be tuple of tuples
 
    [sources]
    on = (True, )                     # Whether or not to setup each source
@@ -94,7 +94,8 @@ They are declared in the following order::
 
 and must therefore have a length that is twice the dimension of the geometry 
 (4 boundary conditions in 2d and 6 in 3d). If a periodic condition is specified 
-on a side, it **must also be specified** on the opposite side. 
+on a side, it **must also be specified** on the opposite side. An error is raised if an 
+obstacle is too close to a periodic boundary.
 
 For instance, for a 2d geometry, one can write::
 
@@ -161,7 +162,7 @@ return a list of :py:class:`nsfds3.cpgrid.Obstacle` objects. For example::
     from nsfds3.cpgrid import Obstacle
 
     def squares(shape):
-        """Obstacle arangment example."""
+        """Obstacle arrangement example."""
         obs1 = Obstacle(origin=(10, 10), size=(15, 15), env=shape, bc='WWWW')
         obs2 = Obstacle(origin=(80, 70), size=(20, 20), env=shape, bc='WWWW')
         return [obs1, obs2, ]
@@ -197,7 +198,7 @@ The `set_source` method takes as input argument a function describing the time
 evolution of the acoustic pressure [Pa] imposed on the face, both in 2d and 3d. 
 The velocity is deduced from the local impedance and follows the outward normal 
 of the face: a positive value creates an overpressure, whatever the face. 
-This function must take the time physical time 
+This function must take the physical time 
 `t` defined as::
 
    import numpy as np
@@ -210,9 +211,10 @@ and must return a `1d numpy.array` of the same dimension as `time`.
 
 The `set_source` method also takes the `profile` keyword argument that specifies 
 the spatial profile of the boundary that can be a sine (`profile='sine'`) or a 
-tappered cosine (`profile='tukey'`). For example::
+tapered cosine (`profile='tukey'`). For example::
 
     import numpy as np
+    from nsfds3.cpgrid import Obstacle
 
 
     def sine(t):
@@ -271,4 +273,4 @@ Here are some configuration examples.
 
 To run the solver with one of these configuration::
 
-   nsfds3 solve -c reference.conf
+   nsfds3 solve -c base_2d.conf

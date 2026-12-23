@@ -647,16 +647,16 @@ class CfgSetup:
         [general]
         version                     -> self.version
         quiet                       -> self.quiet = False
-        mp                          -> self.mp = False
+        mp                          -> self.mp = True
 
         [files]
         directory                   -> self.files.directory = 'data/'
-        name                        -> self.files.name = 'tmp'
+        name                        -> self.files.name = name of the configuration file
         overwrite                   -> self.files.overwrite = False
 
-        [thermophysics]
+        [thermophysic]
         norm                        -> self.tp.norm = False
-        rho0                        -> self.tp.rho0 = 101325.0
+        rho0                        -> self.tp.rho0 = 1.2
         t0                          -> self.tp.T0 - self.tp.Tref = 20.0
         gamma                       -> self.tp.gamma = 1.4
 
@@ -678,7 +678,7 @@ class CfgSetup:
         bz stretch factor           -> self.geo.bz_stretch_factor = 2
 
         [sources]
-        on                          -> self.src.on = False
+        on                          -> self.src.on = (True, )
         origin                      -> self.src.origin = (),
         S0                          -> self.src.S0 = ()
         Bx                          -> self.src.Bx = ()

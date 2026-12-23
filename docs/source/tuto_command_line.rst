@@ -17,7 +17,7 @@ See `-h` option for further help::
 
    nsfds3 solve -h
    nsfds3 make -h 		# 'movie' and 'sound' subcommands
-   nsfds3 show -h 		# 'parameters', 'grid', 'frame', 'probes', 'spectrogram' subcommands
+   nsfds3 show -h 		# 'parameters', 'grid', 'domains', 'frame', 'probes', 'spectrogram' subcommands
 
 The solve subcommand
 ====================
@@ -31,7 +31,32 @@ To target a configuration file, use the `-c` argument as follows::
 
 To see other options::
 
-   nsfds3 solver -h
+   nsfds3 solve -h
+
+The main options are:
+
+- ``-c``, ``--cfgfile``: Configuration file to use
+- ``-l``, ``--notlast``: Do not use the last configuration
+- ``-d``, ``--datapath``: hdf5 file in which to save the results
+- ``-n``, ``--nt``: Number of time iterations
+- ``-t``, ``--timings``: Display complete timings
+- ``-f``, ``--force-build``: Force grid building
+- ``-q``, ``--quiet``: Quiet mode
+
+These options take precedence over the values of the configuration file.
+
+If `nan_check = True` in the configuration file, the simulation stops as soon as a
+NaN is found when the fields are saved (every `ns` iterations). The iteration and the
+position of the NaN are displayed, and the exit code is 1.
+
+Resume a simulation
+-------------------
+
+If a simulation has been interrupted, launching it again with the same configuration
+offers to continue it from the last saved iteration. With `resume = True`
+(section *[solver]*), it continues without asking. If the simulation was already
+complete, the number of additional iterations is requested. The last fields are
+always saved, so that a simulation can be resumed even with `save fields = False`.
 
 The make subcommand
 ===================
@@ -52,8 +77,8 @@ will be generated from `nsfds3 make sound`.
 Work with movies
 ----------------
 
-Movies can be created from an hdf5 file (or using the .cfg file of the 
-simulation) if the `save` option has been selected.
+Movies can be created from an hdf5 file (or using the .conf file of the 
+simulation) if the `save fields` option has been selected.
 Then, the following variables are allowed as argument of the movie subcommand:
 
 +------+--------------------------------------------+
@@ -80,11 +105,14 @@ Then, the following variables are allowed as argument of the movie subcommand:
 
 For instance, to create a movie of the x-component of the velocity, one can use::
 
-   nsfds3 make movie vx -c my_confif_file.conf
+   nsfds3 make movie vx -c my_config_file.conf
 
 or directly from a target data file::
 
    nsfds3 make movie rho -d my_data_file.hdf5
+
+With `-d`, the configuration saved along with the data file (.cfg and .msh files) is
+used if it is available. This also applies to the `show` subcommand.
 
 
 The show subcommand
@@ -98,7 +126,7 @@ results, or grid configuration. The main `show` subcommands are:
 :spectrogram: Display spectrogram(s) at probe location(s)
 :parameters: Display some simulation parameters
 :grid: Display the grid
-:domains: Display the computation domains (only is free=False)
+:domains: Display the computation domains
 
 For instance, to display the density at iteration 100::
 

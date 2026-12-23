@@ -2,8 +2,30 @@ Changelog
 =========
 
 
-(unreleased)
-------------
+1.1.0 (2026-12-23)
+------------------
+
+Changes
+~~~~~~~
+- Wall sources are set in pressure in 3d, along the outward normal (libfds 1.1.0).
+- Data directory is written relative to the configuration file.
+- libfds >= 1.1.0 and Python >= 3.11 are required.
+- Support Apple clang with libomp.
+- Update documentation.
+
+Fix
+~~~
+- Periodic domains, resumed simulations and wall sources with cached grids.
+- NaN detection, ignored command line options and configuration keys.
+- Normalization (norm=True).
+- Pressure when save pressure is False.
+- Display of domains, density, energy, probes and NaN (2d).
+- CustomInitialConditions.super_gaussian.
+- Compatibility with recent numpy, h5py and setuptools.
+
+
+1.0.0 and before
+----------------
 
 New
 ~~~

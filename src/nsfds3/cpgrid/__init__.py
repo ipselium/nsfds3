@@ -65,7 +65,7 @@ The `cpgrid` package contains in particular :
     obstacles = getattr(TestCases, case)(shape)
 
     mesh2d = CurvilinearGrid(shape=shape, origin=origin, steps=steps, bc=bc, 
-                            obstacles=obstacles, curvilinear_func=func)
+                            obstacles=obstacles, curvfunc=func)
     mesh2d.show(N=2, kwargs_obstacles=dict(hatch='/', facecolor='r'))
 
 
@@ -96,7 +96,7 @@ The `cpgrid` package contains in particular :
     obstacles = getattr(TestCases, case)(shape)
 
     mesh3d = CurvilinearGrid(shape=shape, steps=steps, bc=bc, 
-                            obstacles=obstacles, curvilinear_func=func)
+                            obstacles=obstacles, curvfunc=func)
 
     slices = [o + int(3*s/4) for o, s in zip(mesh3d.obstacles[0].origin, mesh3d.obstacles[0].size)][::-1]
 

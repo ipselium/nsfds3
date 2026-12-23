@@ -9,7 +9,7 @@ Introduction
 several main objects to perform numerical simulations :
 
 - `cpgrid` package provides objects related to the grid generation,
-- `solver` package povides objects related to the solver itself,
+- `solver` package provides objects related to the solver itself,
 - `graphics` module provides in particular :py:class:`nsfds3.graphics.MPLViewer` for result inspection,
 - `utils` package provides various utilities.
 
@@ -26,7 +26,7 @@ several main objects to perform numerical simulations :
    msh = build_mesh(cfg)
 
    # Create and run simulation
-   fdtd = FDTD(msh, cfg)
+   fdtd = FDTD(cfg, msh)
    fdtd.run()
 
    # Figures
@@ -34,10 +34,10 @@ several main objects to perform numerical simulations :
 
 
 Once the simulation is complete, you can access the acoustic field at the last
-iteration through the fdtd.fld object using the following attributes.
+iteration through the fdtd.csolver object using the following attributes.
 
 +---------------------+--------------------------------------------------------------------------+
-| fdtd.fld attributes | description                                                              |
+| fdtd.csolver        | description                                                              |
 +=====================+==========================================================================+
 | r                   | density                                                                  |
 +---------------------+--------------------------------------------------------------------------+
@@ -56,6 +56,8 @@ iteration through the fdtd.fld object using the following attributes.
 | wz                  | z component of vorticity (if vorticity is computed)                      |
 +---------------------+--------------------------------------------------------------------------+
 | Tk                  | Temperature (if viscous fluxes are computed)                             |
++---------------------+--------------------------------------------------------------------------+
+| p                   | pressure (including the static pressure)                                 |
 +---------------------+--------------------------------------------------------------------------+
 
 
@@ -94,43 +96,37 @@ following variables.
 +-------------------+---------------------------------------------------------------------------+
 | wz_itX            | z component of vorticity (if vorticity is computed)                       |
 +-------------------+---------------------------------------------------------------------------+
-| x                 | x-grid                                                                    |
+| p_itX             | pressure, including static pressure (if `save pressure` is `True`)        |
 +-------------------+---------------------------------------------------------------------------+
-| y                 | y-grid                                                                    |
+| probe_locations   | indices of the probes in the grid                                         |
 +-------------------+---------------------------------------------------------------------------+
-| z                 | z-grid                                                                    |
-+-------------------+---------------------------------------------------------------------------+
-| probe_locations   | coordinates of probes                                                     |
-+-------------------+---------------------------------------------------------------------------+
-| probe_values      | pressure at probe locations                                               |
+| probe_values      | pressure at probe locations (including static pressure)                   |
 +-------------------+---------------------------------------------------------------------------+
 
-Also note that in curvilinear coordinates, additional variables are available :
+The `Y_itX` quantities provide the field `Y` at the `X`-th time step. The file also has
+the attributes `dt`, `nt`, `ns`, `ndim`, `p0`, `gamma`, `vorticity` and `itmax` (last
+iteration saved).
 
-+-------------------+--------------------------------------------------------+
-| var               | variable                                               |
-+===================+========================================================+
-| xp                | physical x-grid                                        |
-+-------------------+--------------------------------------------------------+
-| yp                | physical y-grid                                        |
-+-------------------+--------------------------------------------------------+
-| zp                | physical z-grid (for 3d computations)                  |
-+-------------------+--------------------------------------------------------+
-| J                 | Jacobian matrix of transformation                      |
-+-------------------+--------------------------------------------------------+
+If `save fields` is `False`, only the last conservative variables are saved, so that the
+simulation can be resumed.
 
-The `Y_itX` quantities provide the field `Y` at the `X`-th time step.
-
-The pressure is not directly provided. To access acoustic pressure, one can use 
-the :py:func:`nsfds3.utils.get_pressure` function as follows:: 
+If `save pressure` is `False`, the pressure can be calculated from the conservative
+variables with the :py:func:`nsfds3.utils.get_pressure` function. The static pressure
+`cfg.tp.p0` must be subtracted to get the acoustic pressure::
 
     from nsfds3.utils import get_pressure
 
-	p = get_pressure(r=r, ru=ru, rv=rv, rw=rw, re=re, gamma=gamma)
+    p = get_pressure(r=r, ru=ru, rv=rv, rw=rw, re=re, gamma=cfg.tp.gamma) - cfg.tp.p0
 
-`gamma` being the heat capacity ratio that can be accessed through the 
-`CfgSetup` object (cfg.gamma).
+The :py:class:`nsfds3.utils.Hdf5Wrapper` class does this automatically, and
+:py:func:`nsfds3.utils.get_probes` gives the acoustic pressure at the probe locations::
 
+    from nsfds3.utils import Hdf5Wrapper, get_probes
+
+    with Hdf5Wrapper(cfg.files.data_path) as data:
+        p = data.get(view='p', iteration=100)
+
+    locations, values, time = get_probes(cfg)
 
 
 cfg and msh pickle files
@@ -148,7 +144,33 @@ files::
 These objects contain in particular :
 
 - msh.obstacles : the collection of obstacles
-- cfg.dx, cfg.dy, cfg.dz, cfg.dt : spatial and time steps
-- cfg.nx, cfg.ny, cfg.nz, cfg.nt, cfg.ns : Number of points (spatial and temporal)
-- cfg.p0, cfg.rho0, cfg.T0, cfg.c0, cfg.gamma, cfg.prandtl, cfg.mu : Thermophysical parameters
+- msh.x, msh.y[, msh.z] : numerical axes
+- msh.xp, msh.yp[, msh.zp], msh.J : physical grid and Jacobian of the transformation (curvilinear grids only)
+- msh.dx, msh.dy[, msh.dz], cfg.dt : spatial and time steps
+- msh.nx, msh.ny[, msh.nz], cfg.sol.nt, cfg.sol.ns : Number of points (spatial and temporal)
+- cfg.tp.p0, cfg.tp.rho0, cfg.tp.T0, cfg.tp.c0, cfg.tp.gamma, cfg.tp.prandtl, cfg.tp.mu : Thermophysical parameters
 - ... and many other parameters.
+
+
+Custom initial conditions
+=========================
+
+Initial conditions other than the pulses of the *[sources]* section can be set by
+inheriting from :py:class:`nsfds3.solver.CustomInitialConditions`. The `__post_init__`
+method can set the acoustic pressure `p` and the velocities `vx`, `vy` and `vz`, as
+arrays of the same shape as the grid. The `super_gaussian` method is available for
+convenience. For example, for a pulse of 100 Pa centered on the point (30, 20) of a 2d grid::
+
+   from nsfds3.solver import CfgSetup, FDTD, CustomInitialConditions
+   from nsfds3.cpgrid import build_mesh
+
+   class Pulse(CustomInitialConditions):
+
+       def __post_init__(self):
+           self.p = self.super_gaussian(origin=(30, 20), S0=100)
+
+   cfg = CfgSetup('path_to_configfile.conf')
+   msh = build_mesh(cfg)
+
+   fdtd = FDTD(cfg, msh, ics=Pulse(cfg, msh))
+   fdtd.run()

@@ -545,9 +545,12 @@ class MPLViewer(MeshViewer):
 
         fig, ax, ax_bar = self._frame2d(cbar=True, **kwargs)
 
+        # 2d fields are provided as (ny, nx) arrays
+        var = var.T
+
         # Fill figure (im : matplotlib.image.QuadMesh)
         dx, dy = parse_decimate(decimate, 2)
-        im = ax.pcolorfast(self.x[::dx, ::dy], self.y[::dx, ::dy], var[::dx, ::dy][:-1, :-1].T, cmap=cmap, norm=norm, animated=True)
+        im = ax.pcolorfast(self.x[::dx, ::dy], self.y[::dx, ::dy], var[::dx, ::dy][:-1, :-1], cmap=cmap, norm=norm, animated=True)
 
         # Colorbar
         _plt.colorbar(im, cax=ax_bar, ticks=_get_ticks(norm))
@@ -667,7 +670,7 @@ class MPLViewer(MeshViewer):
                         im[2].set_array(var[:, ::dy, ::dz][self.i_zy, :-1, :-1])
                     axes[1].set_title(metadata['var'] + f' (n={i})')
                 else:
-                    im.set_array(var[::dx, ::dy][:-1, :-1].T)
+                    im.set_array(var.T[::dx, ::dy][:-1, :-1])
                     axes[0].set_title(metadata['var'] + f' (n={i})')
 
                 # grab_frame() takes 90% of the time to make the animation.

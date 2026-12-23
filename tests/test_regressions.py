@@ -36,7 +36,7 @@ from nsfds3.cpgrid import CartesianGrid, CurvilinearGrid, Obstacle, build_mesh
 from nsfds3.cpgrid.utils import GridError
 from nsfds3.graphics import MPLViewer
 from nsfds3.materials import Air
-from nsfds3.solver import CfgSetup, FDTD
+from nsfds3.solver import CfgSetup, CustomInitialConditions, FDTD
 from nsfds3.solver.sources import Source
 from nsfds3.utils import Hdf5Wrapper
 from nsfds3.utils.fdutils import fd_coefficients
@@ -393,6 +393,30 @@ class Sources(unittest.TestCase):
             self.assertAlmostEqual(value, expected)
 
 
+class InitialConditions(unittest.TestCase):
+
+    def test_super_gaussian(self):
+        for shape, origin in (((40, 32), (12, 20)), ((24, 22, 20), (8, 12, 10))):
+            for curvilinear in (False, True):
+                with self.subTest(ndim=len(shape), curvilinear=curvilinear):
+                    steps = (0.5, ) * len(shape)
+                    func = (lambda *axes: tuple(a.copy() for a in axes)) if curvilinear else None
+                    kwargs = dict(shape=shape, steps=steps, bc='WW' * len(shape))
+                    msh = CurvilinearGrid(curvfunc=func, **kwargs) if curvilinear else CartesianGrid(**kwargs)
+                    ics = CustomInitialConditions(simple_cfg(shape, 'WW' * len(shape), steps=steps), msh)
+
+                    # Half of the amplitude at a distance B = 5 dx by default
+                    B = 5 * 0.5
+                    r2 = sum(((n - o) * 0.5)**2 for n, o in zip(np.indices(shape), origin))
+                    ics.p = ics.super_gaussian(origin, S0=100)
+                    ics.check()
+                    np.testing.assert_allclose(ics.p, 100 * np.exp(-np.log(2) * r2 / B**2), atol=1e-9)
+                    self.assertAlmostEqual(ics.super_gaussian(origin).max(), 1)
+
+                    with self.assertRaises(ValueError):
+                        ics.super_gaussian(origin[:-1])
+
+
 class NanAndResidual(unittest.TestCase):
 
     def test_nan_stops_simulation(self):
@@ -667,6 +691,20 @@ class Graphics(unittest.TestCase):
                     colors = np.asarray(image.norm(image.get_array()))
                     self.assertGreater(np.ptp(colors), 0.2)
                     self.assertAlmostEqual(float(np.median(colors)), 0.5, delta=0.2)
+
+    def test_nans_2d(self):
+        cfg, msh = self.cases[0]
+        nans = [(55, 10), (3, 45)]
+        with MPLViewer(cfg) as viewer:
+            var = viewer.data.get(view='p', iteration=20)
+            for ix, iy in nans:
+                var[iy, ix] = np.nan
+            with mock.patch.object(viewer.data, 'get', return_value=var):
+                for decimate in (None, (2, 1)):
+                    viewer.show(nans=True, probes=False, decimate=decimate)
+                    points = [line.get_xydata() for line in plt.gcf().axes[0].lines if line.get_marker() == '.']
+                    self.assertEqual(len(points), 1)
+                    self.assertEqual({tuple(p) for p in points[0]}, {(msh.x[ix], msh.y[iy]) for ix, iy in nans})
 
     def test_probe_labels(self):
         for (cfg, _), label in zip(self.cases, ('@(12, 30)', '@(12, 30, 20)')):

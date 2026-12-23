@@ -4,9 +4,9 @@ Introducing **nsfds3**
 **nsfds3** is 3D Navier-Stokes Solver that uses Finite Difference Time Domain 
 (FDTD) method. In particular, **nsfds3** is specialized in acoustic simulations.
 It succeeds **nsfds2**, which only allowed 2d simulations. Note that **nsfds2** 
-is now no longer maintened.
+is now no longer maintained.
 
-**nsfds3** is still in developpement. It is still full of bugs and comes with 
+**nsfds3** is still in development. It is still full of bugs and comes with 
 **ABSOLUTELY NO WARRANTY**.
 
 
