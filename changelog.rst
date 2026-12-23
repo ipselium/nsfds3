@@ -9,6 +9,12 @@ Changes
 ~~~~~~~
 - New option selective filter low-dissipation: alternative coefficients at the first point off the
   boundaries, more accurate in viscous boundary layers. The default filter does not change.
+- New option obstacles: obstacles can be described in the configuration file, without python file.
+- GridError gives the kind and the location of the problem.
+
+Fix
+~~~
+- The path given to file in the configuration file can be written without quotes (../file.py).
 
 
 1.2.1 (2026-12-23)

@@ -55,7 +55,23 @@ def get_func(file, name):
 
 
 class GridError(Exception):
-    """Exception raised when grid parameters are wrong."""
+    """Exception raised when the grid can't be computed.
+
+    Attributes
+    ----------
+    kind : str
+        'gap' (not enough points between two walls), 'periodic', 'overlap', or '' for the other errors.
+    axis : int or None
+        Axis along which the problem has been found.
+    location : tuple or None
+        First and last points concerned along each axis: ((x0, x1), (y0, y1)[, (z0, z1)]).
+    """
+
+    def __init__(self, message='', kind='', axis=None, location=None):
+        super().__init__(message)
+        self.kind = kind
+        self.axis = axis
+        self.location = location
 
 
 def sign(x):

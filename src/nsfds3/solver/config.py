@@ -50,7 +50,7 @@ from packaging.version import parse as _parse_version
 from nsfds3.utils import files, misc
 from nsfds3.solver import sources
 from nsfds3.materials import Air
-from nsfds3.cpgrid import utils as cputils
+from nsfds3.cpgrid import Obstacle, utils as cputils
 from matplotlib.ticker import EngFormatter
 
 
@@ -255,7 +255,7 @@ class Geometry:
     def __init__(self, shape, steps=None, origin=None, bc=None, flat=None,
                  path=None, file=None, name=None, kwargs=None, curvname=None,
                  bz_n=20, bz_stretch_factor=2, bz_stretch_order=3, bz_filter_order=3.,
-                 stencil=11, force=False, free=True):
+                 stencil=11, force=False, free=True, obstacles=None):
 
         self.stencil = stencil
         self.free = free
@@ -275,6 +275,7 @@ class Geometry:
         self._kwargs = kwargs if isinstance(kwargs, dict) else dict()
         self._curvname = curvname
 
+        self._boxes = self._parse_boxes(obstacles)
         self._obstacles = None
         self._update_obstacles()
         self._update_curvilinear_transformation()
@@ -354,6 +355,21 @@ class Geometry:
             ax, idx = self.flat
             return [obs.flatten(ax) for obs in self._obstacles if idx in obs.rn[ax]]
         return self._obstacles
+
+    @property
+    def boxes(self):
+        """Obstacles described in the configuration file: tuple of (origin, size, bc).
+
+        Note
+        ----
+        They are added to those returned by the function `name`, if any.
+        """
+        return self._boxes
+
+    @boxes.setter
+    def boxes(self, value):
+        self._boxes = self._parse_boxes(value)
+        self._update_obstacles()
 
     @property
     def flat(self):
@@ -473,14 +489,45 @@ class Geometry:
             if flat_idx not in range(self._shape[flat_ax]):
                 raise ValueError('Geometry.flat[1]: index must be in the domain')
 
+    def _parse_boxes(self, boxes):
+        """Check obstacles described by (origin, size[, bc]) and return a tuple of (origin, size, bc)."""
+        if boxes is None:
+            return ()
+
+        if not isinstance(boxes, (tuple, list)):
+            raise ValueError('obstacles: sequence of (origin, size[, bc]) expected')
+
+        # A single obstacle can be given without being in a sequence: (origin, size[, bc])
+        if len(boxes) in (2, 3) and all(isinstance(v, (tuple, list)) and v and all(isinstance(i, int) for i in v) for v in boxes[:2]):
+            boxes = (boxes, )
+
+        ndim, out = len(self._shape), []
+        for n, box in enumerate(boxes, 1):
+            if not isinstance(box, (tuple, list)) or len(box) not in (2, 3):
+                raise ValueError(f'obstacles: (origin, size[, bc]) expected for obstacle {n}')
+            origin, size, bc = *box[:2], box[2] if len(box) == 3 else 'WW' * ndim
+            for name, value in (('origin', origin), ('size', size)):
+                if not isinstance(value, (tuple, list)) or len(value) != ndim or \
+                   not all(isinstance(i, int) and not isinstance(i, bool) for i in value):
+                    raise ValueError(f'obstacles: {name} of obstacle {n} must contain {ndim} integers')
+            if not isinstance(bc, str) or bc.upper() != 'WW' * ndim:
+                raise ValueError(f"obstacles: bc of obstacle {n} must be '{'WW' * ndim}'. "
+                                 "Wall sources ('V') need a python function: see `file` and `name`")
+            if any(o < 0 or s < 1 or o + s > m for o, s, m in zip(origin, size, self._shape)):
+                raise ValueError(f'obstacles: obstacle {n} must be into the domain')
+            out.append((tuple(origin), tuple(size), bc.upper()))
+        return tuple(out)
+
     def _update_obstacles(self):
+        self._obstacles = None
         if self.name is not None:
             file = '' if self.file is None else self.file
             self._obstacles = cputils.get_func(self.path / file, self.name)
             if self._obstacles is not None:
                 self._obstacles = self._obstacles(self._shape, **self.kwargs)
 
-        self._obstacles = [] if self._obstacles is None else self._obstacles
+        self._obstacles = [] if self._obstacles is None else list(self._obstacles)
+        self._obstacles += [Obstacle(origin, size, env=self._shape, bc=bc) for origin, size, bc in self._boxes]
 
     def _update_curvilinear_transformation(self):
         if self.curvname is not None:
@@ -670,6 +717,7 @@ class CfgSetup:
         file                        -> self.geo.file = None
         name                        -> self.geo.name = None
         kwargs                      -> self.geo.kwargs = None
+        obstacles                   -> self.geo.boxes = ()
         curvname                    -> self.geo.curvname = None
         bc                          -> self.geo.bc = 'WWWWWW'
         shape                       -> self.geo.shape = (128, 96, 32)
@@ -816,6 +864,7 @@ class CfgSetup:
         cfg.set('geometry', 'file', str(self.geo.file))
         cfg.set('geometry', 'name', str(self.geo.name))
         cfg.set('geometry', 'kwargs', str(self.geo.kwargs))
+        cfg.set('geometry', 'obstacles', self._format_boxes(self.geo.boxes))
         cfg.set('geometry', 'curvname', str(self.geo.curvname))
         cfg.set('geometry', 'bc', str(self.geo._bc))
         cfg.set('geometry', 'shape', str(self.geo._shape))
@@ -986,7 +1035,8 @@ class CfgSetup:
                             bz_stretch_order=CFG_GEO.getfloat('bz stretch order', 3.),
                             stencil=self.stencil,
                             force=CFG_GEO.getboolean('force', False),
-                            free=CFG_GEO.getboolean('free', True))
+                            free=CFG_GEO.getboolean('free', True),
+                            obstacles=CFG_GEO.getlit('obstacles', None))
 
         CFG_SOL = self._cfg['solver']
         self.sol = Solver(vsc=CFG_SOL.getboolean('viscous fluxes', True),
@@ -1066,6 +1116,13 @@ class CfgSetup:
             sys.exit(1)
 
     @staticmethod
+    def _format_boxes(boxes):
+        """One obstacle per line."""
+        if not boxes:
+            return 'None'
+        return '[\n' + ''.join(f'{box},\n' for box in boxes) + ']'
+
+    @staticmethod
     def parse_literal(value):
         """Parse value."""
         if value.strip() == '':
@@ -1074,6 +1131,11 @@ class CfgSetup:
             return ast.literal_eval(value)
         except ValueError:
             return value if value.lower() not in ('', 'no') else None
+        except SyntaxError:
+            # Path without quotes (../file.py) : anything else is a typing error
+            if value.strip().endswith('.py') and not set(value) & set('()[]{},"\''):
+                return value.strip()
+            raise
 
     def __eq__(self, other):
         if not isinstance(other, CfgSetup):

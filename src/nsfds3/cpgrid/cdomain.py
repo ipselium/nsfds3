@@ -227,7 +227,8 @@ class ComputationDomains:
             # No boundary condition would be applied on the part of the boundary where the fluid faces the obstacle
             if self.bc[2 * ax] == 'P' and (solid.take(0, axis=ax) != solid.take(-1, axis=ax)).any():
                 raise GridError(f"Obstacle against a periodic boundary along {'xyz'[ax]}: it must continue on "
-                                f"the other side of the domain, or be at least {self.stencil} points away")
+                                f"the other side of the domain, or be at least {self.stencil} points away",
+                                kind='periodic', axis=ax)
 
             # Positions of the first and last points of the fluid along each line, walls of the obstacles included
             lines = numpy.moveaxis(solid, ax, -1)
@@ -240,10 +241,13 @@ class ComputationDomains:
             if narrow.any():
                 i = numpy.flatnonzero(narrow)[0]
                 loc = [int(n) for n in start[i, :-1]]
+                location = [(n, n) for n in loc]
+                location.insert(ax, (int(first[i]), int(last[i])))
                 loc.insert(ax, f'{first[i]}-{last[i]}')
                 raise GridError(f"Obstacle too close to another one, or to a boundary, along {'xyz'[ax]}: "
                                 f"at least {self.stencil} points are required between them, walls included "
-                                f"[{last[i] - first[i] + 1} points at ({', '.join(str(n) for n in loc)})]")
+                                f"[{last[i] - first[i] + 1} points at ({', '.join(str(n) for n in loc)})]",
+                                kind='gap', axis=ax, location=tuple(location))
 
     def _check_domains(self):
         """Each point must be computed once along each direction, from points that are also computed."""
@@ -276,9 +280,11 @@ class ComputationDomains:
                     wrong[d.sn] = True
 
             if wrong.any():
-                loc = ', '.join(str(int(n)) for n in numpy.argwhere(wrong)[0])
+                point = tuple(int(n) for n in numpy.argwhere(wrong)[0])
+                loc = ', '.join(str(n) for n in point)
                 raise GridError(f"Domain can't be computed along {'xyz'[ax]} near ({loc}): "
-                                "check that the obstacles neither overlap nor contain each other")
+                                "check that the obstacles neither overlap nor contain each other",
+                                kind='overlap', axis=ax, location=tuple((n, n) for n in point))
 
     def _check_uncentered(self, cuboid, ax, name):
         """Uncentered schemes can't cross periodic boundaries."""
@@ -288,7 +294,8 @@ class ComputationDomains:
         stop = start + cuboid['size'][ax]
         if (name == 'p' and start + self.stencil > self.shape[ax]) or (name == 'm' and stop < self.stencil):
             raise GridError(f"Obstacle too close to a periodic boundary along {'xyz'[ax]}: "
-                            f"at least {self.stencil} points are required between them")
+                            f"at least {self.stencil} points are required between them",
+                            kind='periodic', axis=ax)
 
     def _is_periodic(self, cuboid, ax):
         """Report whether centered schemes applied in cuboid reach the other side of a periodic domain."""

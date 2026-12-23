@@ -301,6 +301,30 @@ class LowDissipationFilter(unittest.TestCase):
                     self.assertLess(abs(low[[1, -2]]).max(), 1e-12)
                     np.testing.assert_array_equal(low[2:-2], default[2:-2])
 
+    def test_heat(self):
+        """Heat must be conserved around an obstacle : the published filter creates 2.4 % in 3000 iterations."""
+        n, h = 61, 1e-6
+        x, y = np.meshgrid(np.arange(n), np.arange(n), indexing='ij')
+        weights = np.ones((n, n))
+        weights[[0, -1]] /= 2
+        weights[:, [0, -1]] /= 2
+        weights[20:41, 20:41] = 0
+        weights[[20, 40], 21:40] = weights[21:40, [20, 40]] = 0.5
+        weights[np.ix_([20, 40], [20, 40])] = 0.75
+        cfg = simple_cfg((n, n), 'WWWW', steps=(h, h), solver='shock capture=False\nvorticity=False\nselective filter low-dissipation=True\n')
+        obs = [Obstacle((20, 20), (21, 21), env=(n, n), bc='WWWW')]
+        temp = cfg.tp.T0 + 5 * np.exp(-((x - 12) ** 2 + (y - 30) ** 2) / 40)
+        z = np.zeros((n, n))
+        solver = cFdtd(cfg, CartesianGrid((n, n), steps=(h, h), bc='WWWW', obstacles=obs),
+                       OldFields(r=cfg.tp.p0 / cfg.tp.R / temp, ru=z, rv=z, re=np.full((n, n), cfg.tp.p0 / (cfg.tp.gamma - 1))))
+
+        def heat():
+            return (weights * (np.array(solver.p) / cfg.tp.R - np.array(solver.r) * cfg.tp.T0)).sum()
+
+        initial = heat()
+        advance(solver, cfg, 3000)
+        self.assertAlmostEqual(heat() / initial, 1, delta=0.007)
+
     def test_configuration(self):
         for option, expected in (('', False), ('selective filter low-dissipation=True\n', True)):
             cfg = simple_cfg((64, 64), 'WWWW', solver=option)
@@ -341,6 +365,55 @@ class NarrowGaps(unittest.TestCase):
             if func.__name__ not in ('cells2d', 'circle', 'edges'):
                 with self.subTest(name=func.__name__):
                     self.assertGreaterEqual(len(CartesianGrid((256, 256), bc='WWWW', obstacles=func((256, 256))).obstacles), 0)
+
+
+class ObstaclesInConfiguration(unittest.TestCase):
+    """Option `obstacles` of the section [geometry]."""
+
+    def cfg(self, obstacles, shape=(80, 70), extra=''):
+        return make_cfg(f'[geometry]\nshape={shape}\nsteps={(1., ) * len(shape)}\nbc={"WW" * len(shape)}\nobstacles = {obstacles}\n{extra}')
+
+    def test_read_write(self):
+        for shape, boxes in (((80, 70), [((20, 20), (12, 10)), ((50, 0), (10, 30), 'wwww')]),
+                             ((60, 50, 40), [((20, 20, 0), (12, 10, 15))])):
+            text = '[\n' + ''.join(f'    {box},\n' for box in boxes) + '    ]'
+            cfg = self.cfg(text, shape)
+            cfg.write(cfg.path / 'copy.conf')
+            copy = CfgSetup(cfg.path / 'copy.conf')
+            for c in (cfg, copy):
+                self.assertEqual([(o.origin, o.size) for o in c.geo.obstacles], [box[:2] for box in boxes])
+                self.assertEqual({o.bc for o in c.geo.obstacles}, {'WW' * len(shape)})
+            self.assertEqual(cfg.geo.boxes, copy.geo.boxes)
+            self.assertEqual(len(build_mesh(copy).obstacles), len(boxes))
+
+    def test_single_none_and_flat(self):
+        self.assertEqual(len(self.cfg('((20, 20), (12, 10))').geo.obstacles), 1)
+        self.assertEqual(self.cfg('None').geo.obstacles, [])
+        self.assertEqual(self.cfg('((20, 20, 5), (12, 10, 8))', (60, 50, 40), 'flat=(2, 10)\n').geo.obstacles[0].size, (12, 10))
+
+    def test_added_to_function(self):
+        directory = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name))
+        (directory / 'nsfds3_test_added.py').write_text(
+            'from nsfds3.cpgrid import Obstacle\n'
+            'def square(shape):\n    return [Obstacle((20, 20), (12, 12), env=shape, bc="WWWW")]\n')
+        cfg = make_cfg('[geometry]\nshape=(90, 70)\nsteps=(1., 1.)\nbc=WWWW\nfile=nsfds3_test_added.py\nname=square\n'
+                       'obstacles=((50, 20), (12, 12))\n', directory)
+        self.assertEqual([o.origin for o in cfg.geo.obstacles], [(20, 20), (50, 20)])
+        cfg.geo.boxes = [((55, 20), (12, 12))]
+        self.assertEqual([o.origin for o in cfg.geo.obstacles], [(20, 20), (55, 20)])
+
+    def test_errors(self):
+        for boxes in ('12', '[((20, 20), )]', '[((20, 20), (12, 12, 12))]', '[((20., 20), (12, 12))]', '[((75, 20), (12, 12))]',
+                      '[((-1, 20), (12, 12))]', '[((20, 20), (0, 12))]', "[((20, 20), (12, 12), 'WWWV')]"):
+            with self.subTest(boxes=boxes), self.assertRaisesRegex(ValueError, 'obstacles: '):
+                self.cfg(boxes)
+
+    def test_error_location(self):
+        for boxes, kind, axis, location in (('[((20, 20), (12, 12)), ((40, 20), (12, 12))]', 'gap', 0, ((31, 40), (20, 20))),
+                                            ('[((20, 5), (12, 12))]', 'gap', 1, ((20, 20), (0, 5)))):
+            with self.assertRaises(GridError) as error:
+                build_mesh(self.cfg(boxes))
+            self.assertEqual((error.exception.kind, error.exception.axis, error.exception.location), (kind, axis, location))
 
 
 class InvalidGeometries(unittest.TestCase):
@@ -1445,6 +1518,20 @@ class Configuration(unittest.TestCase):
         cfg = make_cfg("[geometry]\nshape=(64, 64)\nsteps=(1., 1.)\nbc=WWWW\n"
                        "file='nsfds3_test_geometry.py'\nname=square\n", directory)
         self.assertEqual(len(cfg.geo.obstacles), 1)
+
+    def test_geometry_file_without_quotes(self):
+        root = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name))
+        (root / 'conf').mkdir()
+        (root / 'nsfds3_test_unquoted.py').write_text(
+            'from nsfds3.cpgrid import Obstacle\n'
+            'def square(shape):\n    return [Obstacle((20, 20), (12, 12), env=shape, bc="WWWW")]\n')
+        for path in ('../nsfds3_test_unquoted.py', root / 'nsfds3_test_unquoted.py', "'../nsfds3_test_unquoted.py'"):
+            with self.subTest(path=str(path)):
+                cfg = make_cfg("[geometry]\nshape=(64, 64)\nsteps=(1., 1.)\nbc=WWWW\n"
+                               f"file={path}\nname=square\n", root / 'conf')
+                self.assertEqual(len(cfg.geo.obstacles), 1)
+        with self.assertRaises(SyntaxError):       # Typing errors must not be hidden
+            make_cfg('[geometry]\nshape=(64, 64\nsteps=(1., 1.)\nbc=WWWW\n')
 
     def test_examples(self):
         """Examples of the documentation must be up to date."""

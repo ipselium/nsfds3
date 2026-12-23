@@ -31,6 +31,7 @@ This file can contain the following entries.
    file = None|path                  # Path to .py file (for name/curvname and other functions)
    name = None|func_name             # Function name for geometry
    kwargs = None|{}                  # Keyword arguments of the geometry function
+   obstacles = None|[...]            # Obstacles: (origin, size), ...
    force = True|False                # Force grid building
    curvname = None|func_name         # Function name for curvilinear coordinates
    bc = AWPP                         # Boundary conditions. Must be a mix of AWP
@@ -138,8 +139,24 @@ have the same parameters.
    to be more efficient) under **nsfds3**. PMLs could potentially reappear in 
    future **nsfds3** releases.
 
-Obstacles and transformations
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Obstacles
+^^^^^^^^^
+
+Rigid obstacles can be described directly in the configuration file, by the location of their first point and their
+size, both in grid points::
+
+   [geometry]
+   shape = 256, 128
+   obstacles = [
+       ((60, 40), (20, 30)),
+       ((120, 0), (10, 50)),
+       ]
+
+In 3d, `origin` and `size` have 3 values. The lines following `obstacles` must be indented. These obstacles are added to those
+of the function `name` described below, if any. Wall sources need a python function.
+
+Custom obstacles and transformations
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 To customize the geometry, one can provide a set of custom obstacles to the 
 :py:class:`nsfds3.cpgrid.CartesianGrid` or 
@@ -246,6 +263,9 @@ default strength of the filter (0.4):
    * - Attenuation in a duct, 1 step in the boundary layer
      - +13 %
      - -31 %
+   * - Heat created around an obstacle between adiabatic walls (3000 iterations)
+     - +2.4 %
+     - +0.5 %
 
 This option is not better in all cases: with only one step in the boundary layers, the attenuation is less accurate.
 The strength needed with obstacles is the same for both filters.
