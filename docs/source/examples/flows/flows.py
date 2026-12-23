@@ -2,8 +2,9 @@
 
 Usage : python flows.py poiseuille.conf [--movie]
 
-Each .conf file is associated to the class of the same name, which gives what a configuration file can't :
-initial velocity, driving force, moving wall, or incoming flow.
+Each .conf file is associated to the class of the same name, which gives the theory, and makes the movies. The section
+[flow] of the .conf files describes the initial velocity, the driving force, and the moving walls. This script does it
+for the 3 flows that need something else: sod, taylor_couette and cylinder.
 """
 
 import argparse
@@ -38,13 +39,19 @@ class Flow(FDTD):
     mach = 0.1          # Largest velocity / celerity of sound
     tolerance = 0.02    # Largest difference with the theory / largest velocity
 
-    def __init__(self, cfg, msh, **kwargs):
+    def setup(self, cfg, msh):
+        """What the theory needs."""
         self.cfg = cfg
         self.speed = self.mach * cfg.tp.c0
+        for velocity in cfg.flow.walls.values():
+            self.speed = max(abs(v) for v in velocity)
         self.density = cfg.tp.rho0
         self.nu = cfg.tp.mu / cfg.tp.rho0
         self.x, self.y = msh.paxis
         self.step = msh.dx
+
+    def __init__(self, cfg, msh, **kwargs):
+        self.setup(cfg, msh)
         self.frames = []
 
         flow = self
@@ -183,6 +190,10 @@ class Poiseuille(Flow):
 
     title = 'Poiseuille flow'
 
+    def setup(self, cfg, msh):
+        super().setup(cfg, msh)
+        self.speed = cfg.flow.acceleration[0] * self.y[0, -1]**2 / 8 / self.nu
+
     def fields(self, t):
         h = self.y[0, -1] / 2
         eta = self.y / h - 1
@@ -191,12 +202,6 @@ class Poiseuille(Flow):
             q = (n + 0.5) * np.pi
             u = u - 4 * (-1)**n / q**3 * np.cos(q * eta) * np.exp(-q**2 * self.nu * t / h**2)
         return self.speed * u * (t > 0), 0, 0
-
-    def force(self):
-        r, ru, re = [np.asarray(getattr(self.csolver, name)) for name in ('r', 'ru', 're')]
-        impulse = 8 * self.nu * self.speed / self.y[0, -1]**2 * self.cfg.dt
-        re += impulse * ru
-        ru += impulse * r
 
 
 class Couette(Flow):
@@ -213,12 +218,6 @@ class Couette(Flow):
             u = u + 2 * (-1)**n / (n * np.pi) * np.sin(n * np.pi * eta) * np.exp(-(n * np.pi / self.y[0, -1])**2 * self.nu * t)
         return self.speed * u, 0, 0
 
-    def force(self):
-        self.move_wall(np.s_[:, -1])
-
-    def force_walls(self):
-        self.move_wall(np.s_[:, -1])
-
 
 class Rayleigh(Flow):
     """Rayleigh problem (or first problem of Stokes) : a plate suddenly moves under a fluid at rest."""
@@ -230,34 +229,21 @@ class Rayleigh(Flow):
             return self.speed * (self.y == 0), 0, 0
         return self.speed * erfc(self.y / np.sqrt(4 * self.nu * t)), 0, 0
 
-    def force(self):
-        self.move_wall(np.s_[:, 0])
-
-    def force_walls(self):
-        self.move_wall(np.s_[:, 0])
-
 
 class OscillatingPlate(Flow):
     """Second problem of Stokes : fluid above a plate that oscillates."""
 
     title = 'Oscillating plate'
     xlim = (-1.08, 1.08)
-    thickness = 7       # Thickness of the boundary layer / step
 
     @property
     def omega(self):
         """Angular frequency of the plate."""
-        return 2 * self.nu / (self.thickness * self.step)**2
+        return 2 * np.pi * self.cfg.flow.walls_frequency
 
     def fields(self, t):
-        eta = self.y / self.thickness / self.step
+        eta = self.y / np.sqrt(2 * self.nu / self.omega)
         return self.speed * np.exp(-eta) * np.cos(self.omega * t - eta), 0, 0
-
-    def force(self):
-        self.move_wall(np.s_[:, 0], self.speed * np.cos(self.omega * self.time))
-
-    def force_walls(self):
-        self.force()
 
 
 class Womersley(Flow):
@@ -265,12 +251,12 @@ class Womersley(Flow):
 
     title = 'Womersley flow'
     xlim = (-1.08, 1.08)
-    womersley = 5       # Half height * sqrt(omega / nu)
 
-    @property
-    def omega(self):
-        """Angular frequency of the force."""
-        return self.nu * (2 * self.womersley / self.y[0, -1])**2
+    def setup(self, cfg, msh):
+        super().setup(cfg, msh)
+        self.omega = 2 * np.pi * cfg.flow.acceleration_frequency
+        self.womersley = self.y[0, -1] / 2 * np.sqrt(self.omega / self.nu)
+        self.speed = cfg.flow.acceleration[0] / self.omega * abs(self.shape()).max()
 
     def shape(self):
         """Complex velocity / (force / omega)."""
@@ -280,13 +266,6 @@ class Womersley(Flow):
     def fields(self, t):
         u = self.shape()
         return self.speed / abs(u).max() * (u * np.exp(1j * self.omega * t)).real, 0, 0
-
-    def force(self):
-        r, ru, re = [np.asarray(getattr(self.csolver, name)) for name in ('r', 'ru', 're')]
-        amplitude = self.speed / abs(self.shape()).max() * self.omega
-        impulse = amplitude * np.cos(self.omega * (self.time - self.cfg.dt / 2)) * self.cfg.dt
-        re += impulse * ru + impulse**2 / 2 * r
-        ru += impulse * r
 
 
 class PlaneFlow(Flow):
@@ -535,12 +514,6 @@ class Cavity(Flow):
     def fields(self, t):
         return 0, 0, 0
 
-    def force(self):
-        self.move_wall(np.s_[1:-1, -1])
-
-    def force_walls(self):
-        self.force()
-
     def frame(self):
         return tuple(v.copy() for v in self.velocity())
 
@@ -719,6 +692,18 @@ class Sod(Flow):
 FLOWS = dict(poiseuille=Poiseuille, couette=Couette, rayleigh=Rayleigh, lamb_oseen=LambOseen, taylor_green=TaylorGreen, cylinder=Cylinder,
              oscillating_plate=OscillatingPlate, womersley=Womersley, taylor_couette=TaylorCouette, cavity=Cavity,
              kelvin_helmholtz=KelvinHelmholtz, sod=Sod)
+
+
+def initial(name):
+    """Function that gives the initial velocities and acoustic pressure: option `initial` of the .conf files."""
+    def function(cfg, msh):
+        flow = FLOWS[name].__new__(FLOWS[name])
+        flow.setup(cfg, msh)
+        return flow.fields(0)
+    return function
+
+
+taylor_green, lamb_oseen, kelvin_helmholtz = [initial(name) for name in ('taylor_green', 'lamb_oseen', 'kelvin_helmholtz')]
 
 
 def simulate(path, **kwargs):

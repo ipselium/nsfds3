@@ -8,6 +8,8 @@ Next version (not released yet)
 - New option `selective filter low-dissipation`: alternative coefficients of the selective filter at the first point off
   the boundaries. Viscous boundary layers are more accurate if they are described by at least 2 points. The published
   filter remains the default one, and existing simulations do not change. See :doc:`tuto_config_file`.
+- New section `[flow]`: uniform flow, driving force, moving walls, and initial velocity can be described in the
+  configuration file. See :doc:`tuto_config_file`.
 - New option `medium = water`: propagation in water, with the equation of Tait. See :doc:`tuto_config_file`.
 - New option `obstacles`: obstacles can be described in the configuration file, without python file.
 - The path given to `file` in the configuration file can be written without quotes (`file = ../file.py`).

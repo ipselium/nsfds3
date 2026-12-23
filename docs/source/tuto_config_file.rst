@@ -58,6 +58,14 @@ This file can contain the following entries.
    R = (0, )                         # Radius [m] of the sources (annular sources)
    evolution = ()                    # Time evolution of the sources (initial pulses if not provided)
 
+   [flow]
+   velocity = None|(10, 0)           # Uniform flow (m/s): initial velocity, and incoming flow
+   acceleration = None|(10, 0)       # Driving force per unit of mass (m/s2)
+   acceleration frequency = 0        # Frequency of the driving force (Hz). Constant if 0
+   walls = None|{'back': (10, 0)}    # Velocity of the moving walls (m/s)
+   walls frequency = 0               # Frequency of the moving walls (Hz). Constant if 0
+   initial = None|func_name          # Function that returns the initial velocities and pressure
+
    [solver]
    resume = True|False               # Whether or not to resume a computation
    timings = True|False              # Display timing detail
@@ -106,6 +114,40 @@ between 0 and 100°C.
 - Temperature is not that of water: `isothermal walls` is not available.
 - Cavitation is not described. Real water may cavitate if the acoustic pressure is below -1 bar.
 - Walls and obstacles are perfectly rigid. In water, this is far from true for most materials.
+
+About *[flow]* section
+======================
+
+By default, the fluid is at rest. All velocities have 2 values in 2d, and 3 in 3d.
+
+- `velocity` is the velocity of a uniform flow. It is the initial velocity everywhere, and the absorbing zones (`A`) keep
+  it: the fluid enters on one side and leaves on the other. Obstacles stop the fluid suddenly at the first iteration,
+  which creates an acoustic wave. It must leave the domain before the flow is studied. Needs **libfds** > 1.2.1.
+- `acceleration` is a driving force, equivalent to a pressure gradient of `- rho0 * acceleration`. With
+  `acceleration frequency`, it follows a cosine.
+- `walls` gives the velocity of the walls (`W`) of the domain that move along themselves: `left` and `right` (x), `front` and
+  `back` (y), `bottom` and `top` (z). With `walls frequency`, it follows a cosine. Viscous fluxes are needed. The edges
+  shared with other walls do not move. Curvilinear grids are not supported.
+- `initial` is the name of a python function of the `file` given in *[geometry]*. It takes the configuration and the
+  grid, and returns the initial velocities and acoustic pressure. For example::
+
+    import numpy as np
+
+    def shear_layer(cfg, msh):
+        x, y = msh.paxis
+        return 30 * np.tanh((y - y.mean()) / 0.01), 0, 0      # vx, vy, p
+
+Here is the flow between two plates, the upper one moving at 10 m/s::
+
+   [geometry]
+   bc = PPWW
+   shape = (16, 41)
+   steps = (2e-6, 2e-6)
+
+   [flow]
+   walls = {'back': (10, 0)}
+
+See :doc:`classical_flows` for other examples.
 
 About *[geometry]* section
 ==========================

@@ -91,6 +91,10 @@ class CustomInitialConditions:
 
         if not self.has_old_fields:
             self.__post_init__()
+            # Flow of the configuration file, if nothing else is given
+            for name, value in cfg.flow.fields(cfg, msh).items():
+                if getattr(self, name) is None:
+                    setattr(self, name, value)
             self.check()
 
     def __post_init__(self):

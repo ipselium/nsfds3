@@ -35,6 +35,7 @@ import numpy
 from time import perf_counter as _pc
 import pathlib as _pathlib
 
+from libfds import cfdtd
 from libfds.cfdtd import cFdtd
 
 from rich import print
@@ -45,6 +46,7 @@ from nsfds3.cpgrid import build_mesh
 from nsfds3.graphics import MPLViewer
 from nsfds3.utils import misc
 from nsfds3.solver import CfgSetup, CustomInitialConditions
+from nsfds3.solver.flow import Driver
 
 
 class FDTD:
@@ -108,6 +110,9 @@ class FDTD:
         self.overwrite = overwrite if isinstance(overwrite, bool) else self.cfg.files.overwrite
         self.nan_check = nan_check if isinstance(nan_check, bool) else self.cfg.sol.nan_check
 
+        if cfg.flow.velocity and 'A' in msh.bc and not getattr(cfdtd, 'ABSORBS_FLOW', False):
+            raise RuntimeError('flow: a more recent version of libfds is needed to have a flow through absorbing zones')
+
         self._check_filter()
         self._check_cfl()
         self._check_boundary_layers()
@@ -125,6 +130,9 @@ class FDTD:
 
         # Initialize solver ()
         self.csolver = cFdtd(self.cfg, self.msh, ics=self.ics)
+        self.driver = Driver(cfg.flow, msh, self.csolver, cfg.dt)
+        if not self.ics.has_old_fields:
+            self.driver.move_walls(0)
         if self.cfg.prb:
             self.probes = numpy.zeros((len(cfg.prb), cfg.sol.ns))
 
@@ -164,9 +172,9 @@ class FDTD:
         Note
         ----
         The time step only depends on `steps` and `cfl`, while the points of a curvilinear grid can be closer.
-        The measured limit of `cfl * msh.distortion` is about 1.
+        The measured limit of `cfl * msh.distortion` is about 1. Waves are faster with a flow.
         """
-        distortion = self.msh.distortion
+        distortion = self.msh.distortion * (1 + numpy.linalg.norm(self.cfg.flow.velocity or 0) / self.cfg.tp.c0)
         if not self.quiet and self.cfg.sol.cfl * distortion > limit:
             print('[bold bright_magenta]Warning : time step may be too large to be stable on this grid '
                   f'(effective cfl of {self.cfg.sol.cfl * distortion:.2f}).\n'
@@ -274,8 +282,11 @@ class FDTD:
 
     @misc.timer
     def _viscous_fluxes(self):
-        """Compute viscous fluxes."""
+        """Compute viscous fluxes. The flow is driven here: these fluxes depend on the velocity of the walls."""
+        self.driver.push(self.cfg.sol.it)
+        self.driver.move_walls(self.cfg.sol.it)
         self.csolver.vfluxes_integrate()
+        self.driver.move_walls(self.cfg.sol.it)
 
     @misc.timer
     def _selective_filter(self):

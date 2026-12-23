@@ -49,6 +49,7 @@ from configparser import ConfigParser
 from packaging.version import parse as _parse_version
 from nsfds3.utils import files, misc
 from nsfds3.solver import sources
+from nsfds3.solver.flow import Flow
 from nsfds3.materials import Air, Water
 from nsfds3.cpgrid import Obstacle, utils as cputils
 from matplotlib.ticker import EngFormatter
@@ -744,6 +745,14 @@ class CfgSetup:
         R                           -> self.src.Rx = ()
         evolution                   -> self.src.evolution = ()
 
+        [flow]
+        velocity                    -> self.flow.velocity = None
+        acceleration                -> self.flow.acceleration = None
+        acceleration frequency      -> self.flow.acceleration_frequency = 0
+        walls                       -> self.flow.walls = {}
+        walls frequency             -> self.flow.walls_frequency = 0
+        initial                     -> self.flow.initial = None
+
         [probes]
         variables                   -> self.prb.vars = ()
         locations                   -> self.prb.locs = ()
@@ -776,7 +785,7 @@ class CfgSetup:
 
     _NONE = ('', 'no', 'No', 'none', 'None', None, 'False', 'false', False)
     _SECTIONS = ('general', 'files', 'thermophysic', 'geometry',
-                 'sources', 'probes', 'solver', 'graphics')
+                 'sources', 'flow', 'probes', 'solver', 'graphics')
 
     def __init__(self, cfgfile=None, last=False, verbose=False):
 
@@ -891,6 +900,13 @@ class CfgSetup:
         cfg.set('sources', 'R', str(self.src.Rx))
         evolution = tuple(e.__name__ if callable(e) else e for e in self.src.evolution)
         cfg.set('sources', 'evolution', str(evolution))
+
+        cfg.set('flow', 'velocity', str(self.flow.velocity))
+        cfg.set('flow', 'acceleration', str(self.flow.acceleration))
+        cfg.set('flow', 'acceleration frequency', str(self.flow.acceleration_frequency))
+        cfg.set('flow', 'walls', str(self.flow.walls or None))
+        cfg.set('flow', 'walls frequency', str(self.flow.walls_frequency))
+        cfg.set('flow', 'initial', str(self.flow.initial))
 
         cfg.set('probes', 'variables', str(self.prb.vars))
         cfg.set('probes', 'locations', str(self.prb._locs))
@@ -1086,6 +1102,17 @@ class CfgSetup:
                                      flat=self.geo.flat,
                                      )
 
+        CFG_FLOW = self._cfg['flow']
+        self.flow = Flow(velocity=CFG_FLOW.getlit('velocity', None),
+                         acceleration=CFG_FLOW.getlit('acceleration', None),
+                         acceleration_frequency=CFG_FLOW.getfloat('acceleration frequency', 0.),
+                         walls=CFG_FLOW.getlit('walls', None),
+                         walls_frequency=CFG_FLOW.getfloat('walls frequency', 0.),
+                         initial=CFG_FLOW.getlit('initial', None),
+                         file=self.path / file if file else None,
+                         geo=self.geo,
+                         vsc=self.sol.vsc)
+
         CFG_PRB = self._cfg['probes']
         self.prb = Probes(vars=CFG_PRB.getlit('variables', ()),
                           locs=CFG_PRB.getlit('locations', ()),
@@ -1145,6 +1172,11 @@ class CfgSetup:
                 return value.strip()
             raise
 
+    def _same_flow(self, other):
+        """Report whether flows are the same. Results of nsfds3 1.2.1 and before have no flow."""
+        flow = getattr(other, 'flow', None)
+        return not self.flow if flow is None else self.flow == flow
+
     def __eq__(self, other):
         if not isinstance(other, CfgSetup):
             raise ValueError(f'unsupported operand type(s) for +: {type(self).__name__} and {type(other).__name__}')
@@ -1153,6 +1185,7 @@ class CfgSetup:
                self.tp == other.tp and \
                self.geo == other.geo and \
                self.sol == other.sol and \
+               self._same_flow(other) and \
                self.files.data_path == other.files.data_path and \
                self.dt == other.dt
 
@@ -1174,6 +1207,7 @@ class CfgSetup:
         s += str(self.tp)
         s += str(self.geo)
         s += str(self.src)
+        s += str(self.flow) if self.flow else ''
         s += str(self.prb)
         return s
 

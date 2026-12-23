@@ -1025,6 +1025,112 @@ class Water(unittest.TestCase):
         self.assertAlmostEqual(alpha / (k * cfg.tp.c0 / 2 / np.pi)**2 * 1e15, 25, delta=1)
 
 
+class Flows(unittest.TestCase):
+    """Section [flow]."""
+
+    def fdtd(self, flow, geometry, solver='', nt=100, directory=None, sources='on=False\n'):
+        cfg = make_cfg(f'[geometry]\n{geometry}[flow]\n{flow}[sources]\n{sources}[files]\noverwrite=True\n'
+                       f'[solver]\nnt={nt}\nns=20\nresume=True\nshock capture=False\n{solver}', directory)
+        fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
+        fdtd.run()
+        return fdtd
+
+    def velocity(self, fdtd, name='ru'):
+        return np.array(getattr(fdtd.csolver, name)) / np.array(fdtd.csolver.r)
+
+    def test_configuration(self):
+        geometry = '[geometry]\nshape=(48, 40)\nsteps=(1, 1)\nbc=PPWW\n'
+        cfg = make_cfg(geometry + "[flow]\nvelocity=(3, 0)\nacceleration=(0, 2.5)\nacceleration frequency=10\n"
+                                  "walls={'back': (4, 0), 'front': (0, 0)}\nwalls frequency=20\n")
+        self.assertEqual((cfg.flow.velocity, cfg.flow.acceleration, cfg.flow.walls), ((3, 0), (0, 2.5), {'back': (4, 0)}))
+        cfg.write(cfg.path / 'copy.conf')
+        self.assertTrue(CfgSetup(cfg.path / 'copy.conf').flow == cfg.flow)
+        self.assertFalse(make_cfg(geometry).flow)
+        self.assertFalse(make_cfg(geometry).flow == cfg.flow)
+        # Results of nsfds3 1.2.1 can still be resumed
+        old, new = make_cfg(geometry, cfg.path), make_cfg(geometry, cfg.path)
+        del old.flow
+        self.assertTrue(new == old)
+
+    def test_errors(self):
+        geometry = '[geometry]\nshape=(48, 40)\nsteps=(1, 1)\nbc=PPWW\n'
+        for text in ('velocity=3', 'velocity=(1, 2, 3)', "velocity=('a', 1)", "walls={'left': (0, 1)}", "walls={'top': (1, 0)}", "walls={'back': (0, 1)}",
+                     "walls=(1, 0)", "walls={'back': (1, 0)}\n[solver]\nviscous fluxes=False", 'initial=unknown'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                make_cfg(f'{geometry}[flow]\n{text}\n')
+
+    def test_uniform_flow(self):
+        """A uniform flow goes through the absorbing zones without being disturbed, in all directions."""
+        for shape, velocity in (((60, 56), (100, -50)), ((44, 48, 46), (60, -40, 30))):
+            fdtd = self.fdtd(f'velocity={velocity}\n', f'shape={shape}\nsteps={(1, ) * len(shape)}\nbc={"AA" * len(shape)}\nbz grid points=12\n')
+            with self.subTest(shape=shape):
+                for name, v in zip(('ru', 'rv', 'rw'), velocity):
+                    self.assertLess(abs(self.velocity(fdtd, name) - v).max(), 1e-8)
+                self.assertLess(abs(acoustic_pressure(fdtd.csolver)).max(), 1e-5)
+
+    def test_convection(self):
+        """A pulse in a flow at Mach 0.5 is the same as in a fluid at rest, but shifted."""
+        geometry = 'shape=(160, 130)\nsteps=(1, 1)\nbc=AAAA\n'
+        c0, fields = make_cfg('').tp.c0, []
+        for flow, x in ((f'velocity=({c0 / 2}, 0)\n', 60), ('', 80)):
+            source = f'origin=({x}, 65)\nS0=1\nBx=5\nBy=5\n'
+            fields.append(acoustic_pressure(self.fdtd(flow, geometry, 'viscous fluxes=False\n', nt=80, sources=source).csolver)[22:138, 22:108])
+        self.assertLess(abs(fields[0] - fields[1]).max() / abs(fields[1]).max(), 0.01)
+
+    def test_moving_wall(self):
+        """Couette flow in 3d, for all the walls. Theory: diffusion of the velocity of the wall."""
+        from scipy.special import erfc
+        h, nt = 2e-6, 400
+        for n, side in enumerate(('left', 'right', 'front', 'back', 'bottom', 'top')):
+            axis, along = n // 2, (n // 2 + 1) % 3
+            shape = tuple(31 if i == axis else 13 for i in range(3))
+            bc = ''.join('WW' if i == axis else 'PP' for i in range(3))
+            velocity = tuple(10. if i == along else 0. for i in range(3))
+            fdtd = self.fdtd(f"walls={{'{side}': {velocity}}}\n", f'shape={shape}\nsteps=({h}, {h}, {h})\nbc={bc}\n[thermophysic]\nrho0=0.3\n', nt=nt)
+            u = np.moveaxis(self.velocity(fdtd, ('ru', 'rv', 'rw')[along]), axis, 0)[:, 5, 5][::-1 if n % 2 else 1]
+            nu = fdtd.cfg.tp.mu / fdtd.cfg.tp.rho0
+            expected = 10 * erfc(np.arange(31) * h / np.sqrt(4 * nu * nt * fdtd.cfg.dt))
+            with self.subTest(side=side):
+                self.assertLess(abs(u - expected).max(), 0.3)
+                self.assertAlmostEqual(u[0], 10, delta=0.01)     # Slightly modified by the selective filter
+
+    def test_acceleration(self):
+        """A fluid without wall accelerates like a free body. It remains at rest inside an obstacle."""
+        fdtd = self.fdtd('acceleration=(1e3, -2e3)\n', 'shape=(24, 24)\nsteps=(1, 1)\nbc=PPPP\n')
+        t = 100 * fdtd.cfg.dt
+        self.assertLess(abs(self.velocity(fdtd) - 1e3 * t).max(), 1e-6 * 1e3 * t)
+        self.assertLess(abs(self.velocity(fdtd, 'rv') + 2e3 * t).max(), 1e-6 * 2e3 * t)
+        self.assertLess(abs(acoustic_pressure(fdtd.csolver)).max(), 1e-3)
+        fdtd = self.fdtd('acceleration=(1e3, 0)\n', 'shape=(64, 64)\nsteps=(1, 1)\nbc=PPPP\nobstacles=[((25, 25), (14, 14)), ]\n')
+        self.assertEqual(abs(self.velocity(fdtd)[26:38, 26:38]).max(), 0)
+
+    def test_resume(self):
+        """Oscillating wall and force: a resumed simulation is the same as a continuous one."""
+        flow = "acceleration=(1e6, 0)\nacceleration frequency=2e6\nwalls={'back': (10, 0)}\nwalls frequency=3e6\n"
+        geometry, directory = 'shape=(16, 31)\nsteps=(2e-6, 2e-6)\nbc=PPWW\n', tempfile.mkdtemp(dir=_HOME.name)
+        self.fdtd(flow, geometry, nt=60, directory=directory)
+        resumed = self.fdtd(flow, geometry, nt=120, directory=directory)
+        self.assertEqual(resumed.ics.has_old_fields, True)
+        self.assertLess(abs(self.velocity(resumed) - self.velocity(self.fdtd(flow, geometry, nt=120))).max(), 1e-10)
+
+    def test_initial_function(self):
+        """The .conf file of Taylor-Green vortices is enough: no script is needed."""
+        source = pathlib.Path(__file__).parent.parent / 'docs' / 'source' / 'examples' / 'flows'
+        path = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name))
+        for name in ('flows.py', 'taylor_green.conf'):
+            shutil.copy(source / name, path)
+        text = re.sub(r'(?m)^nt = .*$', 'nt = 500', (path / 'taylor_green.conf').read_text())
+        (path / 'taylor_green.conf').write_text(text)
+        cfg = CfgSetup(path / 'taylor_green.conf')
+        msh = build_mesh(cfg)
+        fdtd = FDTD(cfg, msh, quiet=True)
+        fdtd.run()
+        x, y = [2 * np.pi * np.arange(n) / n for n in msh.shape]
+        k, nu = 2 * np.pi / (msh.dx * msh.shape[0]), cfg.tp.mu / cfg.tp.rho0
+        expected = 0.1 * cfg.tp.c0 * np.exp(-2 * nu * k**2 * 500 * cfg.dt) * np.sin(x)[:, None] * np.cos(y)
+        self.assertLess(abs(self.velocity(fdtd) - expected).max() / expected.max(), 0.005)
+
+
 class ClassicalFlows(unittest.TestCase):
     """Examples of docs/source/examples/flows."""
 

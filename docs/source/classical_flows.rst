@@ -7,10 +7,11 @@ configuration file. Unless otherwise stated, the differences are given at the en
 
    python flows.py poiseuille.conf --movie
 
-A configuration file can't describe an initial velocity, a driving force, a moving wall, or an incoming flow. This is done by
-:download:`flows.py <examples/flows/flows.py>`, which must be in the same directory: with
-`nsfds3 solve -c poiseuille.conf`, the fluid would remain at rest. This script is also an example of how to act
-on the fluid during a simulation, by inheriting from :py:class:`nsfds3.solver.FDTD`.
+The section `[flow]` of the configuration files describes the flow. The file :download:`flows.py <examples/flows/flows.py>`,
+which must be in the same directory, gives the theory, the movies, and some initial fields. Except `sod`, `taylor_couette`
+and `cylinder`, which need more than this section, the flows can also be computed with `nsfds3 solve -c poiseuille.conf`
+(with `save fields = True` to keep the results). This script is also an example of how to act on the fluid during a
+simulation, by inheriting from :py:class:`nsfds3.solver.FDTD`.
 
 In the movies, the points are particles carried by the fluid. The flows between plates don't depend on `x`: their computed domain, which is
 periodic, is repeated to obtain a wider image.
