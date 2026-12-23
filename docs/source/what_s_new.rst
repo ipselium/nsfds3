@@ -31,6 +31,14 @@ Version 1.2.1 (not released yet)
   grid. Their profile follows the length of the face.
 - With viscous fluxes, walls are now adiabatic: no heat flows through them. Nothing was imposed before, and
   temperature differences between walls decreased 1.5 to 2.5 times too slowly.
+- New option `isothermal walls`: the temperature of the walls is `t0`. In a duct, the attenuation of a plane wave is
+  within 3 % of Kirchhoff's theory with both kinds of walls, if boundary layers are described by the grid.
+- With viscous fluxes, a warning is displayed if the grid is too coarse to describe the boundary layers.
+- Curvilinear grids can be closed on themselves along a periodic axis, around a cylinder for example. The first points must
+  not be repeated at the end of the axis.
+- New examples: classical flows of fluid mechanics compared to the theory or to reference values (Poiseuille, Couette, Rayleigh,
+  oscillating plate, Womersley, Taylor-Couette, Lamb-Oseen, Taylor-Green, lid-driven cavity, Kelvin-Helmholtz, Sod shock tube, and vortex
+  street behind a cylinder).
 - Without viscous fluxes, the fluid also slips where two obstacles are flush. Results no longer depend on the way
   a shape is divided into obstacles.
 - Fixed the subdomains with an obstacle of 5 points or less against a boundary: some points were not computed.

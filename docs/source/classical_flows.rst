@@ -1,0 +1,179 @@
+===============
+Classical flows
+===============
+
+The directory `docs/source/examples/flows` contains classical flows of fluid mechanics. Each one has its
+configuration file. Unless otherwise stated, the differences are given at the end of the simulation. To run them, `scipy` and, for the movies, `ffmpeg` are required::
+
+   python flows.py poiseuille.conf --movie
+
+A configuration file can't describe an initial velocity, a driving force, a moving wall, or an incoming flow. This is done by
+:download:`flows.py <examples/flows/flows.py>`, which must be in the same directory: with
+`nsfds3 solve -c poiseuille.conf`, the fluid would remain at rest. This script is also an example of how to act
+on the fluid during a simulation, by inheriting from :py:class:`nsfds3.solver.FDTD`.
+
+In the movies, the points are particles carried by the fluid. The flows between plates don't depend on `x`: their computed domain, which is
+periodic, is repeated to obtain a wider image.
+
+For the viscous flows, the dimensions are very small so that viscosity matters after a reasonable number of iterations.
+
+Poiseuille flow
+===============
+
+The fluid is at rest between two plates, then driven by a constant force, equivalent to a pressure gradient. Largest difference with the theory: 0.1 % of the largest velocity.
+
+Configuration: :download:`poiseuille.conf <examples/flows/poiseuille.conf>`
+
+.. raw:: html
+
+   <video src="_static/poiseuille.mp4" width="100%" controls loop muted></video>
+
+Couette flow
+============
+
+The fluid is at rest between two plates, and the upper one suddenly moves. Largest difference with the theory: 0.01 % at the end,
+and 1.1 % at the very beginning, because the initial velocity is discontinuous at the plate.
+
+Configuration: :download:`couette.conf <examples/flows/couette.conf>`
+
+.. raw:: html
+
+   <video src="_static/couette.mp4" width="100%" controls loop muted></video>
+
+Rayleigh problem
+================
+
+A plate suddenly moves under a fluid at rest (also known as the first problem of Stokes). Largest difference with the theory: 0.05 % at the
+end, and 1.7 % at the very beginning, because the initial velocity is discontinuous at the plate.
+
+Configuration: :download:`rayleigh.conf <examples/flows/rayleigh.conf>`
+
+.. raw:: html
+
+   <video src="_static/rayleigh.mp4" width="100%" controls loop muted></video>
+
+Oscillating plate
+=================
+
+A plate oscillates under a fluid (second problem of Stokes). The velocity decreases exponentially with the distance to the plate, with a
+thickness of `sqrt(2 nu / omega)`, here 7 steps. Largest difference with the theory: 0.2 % during 2 periods.
+
+Configuration: :download:`oscillating_plate.conf <examples/flows/oscillating_plate.conf>`
+
+.. raw:: html
+
+   <video src="_static/oscillating_plate.mp4" width="100%" controls loop muted></video>
+
+Womersley flow
+==============
+
+The fluid oscillates between two plates under the effect of an oscillating force, like blood in arteries. The Womersley number, `h sqrt(omega / nu)`
+where `h` is half of the height, is 5. Largest difference with the theory: 0.3 % during 3 periods. It is
+located near the walls, and comes from the selective filter: it is 0.9 % with the default strength of the filter (0.4 instead of 0.1), and 0.03 %
+without filter.
+
+Configuration: :download:`womersley.conf <examples/flows/womersley.conf>`
+
+.. raw:: html
+
+   <video src="_static/womersley.mp4" width="100%" controls loop muted></video>
+
+Taylor-Couette flow
+===================
+
+The fluid is between two cylinders, and the inner one suddenly rotates. The curvilinear grid is closed. The theory describes the steady flow,
+reached at the end of the simulation. Largest difference: 0.03 %.
+
+Configuration: :download:`taylor_couette.conf <examples/flows/taylor_couette.conf>`
+
+.. raw:: html
+
+   <video src="_static/taylor_couette.mp4" width="100%" controls loop muted></video>
+
+Lamb-Oseen vortex
+=================
+
+A vortex spreads under the effect of viscosity. Largest difference with the theory: 1.2 %, up to 5 initial radii (farther, the absorbing zones slow the fluid).
+
+Configuration: :download:`lamb_oseen.conf <examples/flows/lamb_oseen.conf>`
+
+.. raw:: html
+
+   <video src="_static/lamb_oseen.mp4" width="100%" controls loop muted></video>
+
+Taylor-Green vortices
+=====================
+
+Periodic vortices decrease under the effect of viscosity. Largest difference with the theory: 0.01 %.
+
+Configuration: :download:`taylor_green.conf <examples/flows/taylor_green.conf>`
+
+.. raw:: html
+
+   <video src="_static/taylor_green.mp4" width="100%" controls loop muted></video>
+
+Lid-driven cavity
+=================
+
+The lid of a square cavity moves, and drives a vortex. There is no exact solution: at a Reynolds number of 100, the velocities on both
+axes are compared to the reference values of Ghia et al. [1]_. Largest difference: 1 % of the velocity of the lid.
+The velocity is discontinuous at both upper corners, which creates a flow rate error proportional to the grid step.
+
+Configuration: :download:`cavity.conf <examples/flows/cavity.conf>`
+
+.. raw:: html
+
+   <video src="_static/cavity.mp4" width="100%" controls loop muted></video>
+
+Kelvin-Helmholtz instability
+============================
+
+Two flows in opposite directions (Mach number of 0.2), without viscosity. Their boundary rolls up into two vortices, which then merge.
+While the disturbance is small, its growth rate is 0.178 times the velocity divided by the thickness of the boundary. The linear theory of stability
+gives 0.181 at this Mach number (difference: 2 %), and 0.190 for an incompressible fluid [2]_.
+
+Configuration: :download:`kelvin_helmholtz.conf <examples/flows/kelvin_helmholtz.conf>`
+
+.. raw:: html
+
+   <video src="_static/kelvin_helmholtz.mp4" width="100%" controls loop muted></video>
+
+Sod shock tube
+==============
+
+A gas under pressure is suddenly released into a gas at a pressure 10 times lower and a density 8 times lower [3]_. An expansion wave, a contact
+discontinuity, and a shock wave appear. The shock capture procedure is required. Mean difference of density with the theory: 0.35 % of the largest density.
+The discontinuities are spread over a few steps.
+
+Configuration: :download:`sod.conf <examples/flows/sod.conf>`
+
+.. raw:: html
+
+   <video src="_static/sod.mp4" width="100%" controls loop muted></video>
+
+Flow around a cylinder
+======================
+
+A uniform flow (Mach number of 0.2) meets a cylinder. At a Reynolds number of 100, vortices are shed alternately on each
+side. The curvilinear grid is closed around the cylinder, and extends up to 75 diameters.
+The Strouhal number is 0.164, as given by the empirical law of Williamson (`0.1816 - 3.3265 / Re + 1.6e-4 Re`). The mean drag
+coefficient is 1.34, and the lift coefficient oscillates between -0.34 and 0.34. With a smaller domain (20 diameters), the
+Strouhal number and the drag are 4 % higher. The simulation lasts a few minutes.
+
+Configuration: :download:`cylinder.conf <examples/flows/cylinder.conf>`
+
+.. raw:: html
+
+   <video src="_static/cylinder.mp4" width="100%" controls loop muted></video>
+
+References
+==========
+
+.. [1] U. Ghia, K. N. Ghia, C. T. Shin, "High-Re solutions for incompressible flow using the Navier-Stokes equations and a
+       multigrid method", Journal of Computational Physics, Volume 48, Issue 3, 1982, Pages 387-411.
+
+.. [2] A. Michalke, "On the inviscid instability of the hyperbolic-tangent velocity profile", Journal of Fluid Mechanics,
+       Volume 19, Issue 4, 1964, Pages 543-556.
+
+.. [3] G. A. Sod, "A survey of several finite difference methods for systems of nonlinear hyperbolic conservation laws",
+       Journal of Computational Physics, Volume 27, Issue 1, 1978, Pages 1-31.

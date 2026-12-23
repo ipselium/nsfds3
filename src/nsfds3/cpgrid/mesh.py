@@ -396,8 +396,9 @@ class CurvilinearGrid(CartesianGrid):
         axes = [np.concatenate([ax[0] - d * np.arange(n, 0, -1), ax, ax[-1] + d * np.arange(1, n + 1)])
                 for ax, d, (n, _) in zip((self.x, self.y, getattr(self, 'z', None)), self.steps, pad)]
         ncoords_ext = np.meshgrid(*axes, indexing='ij')
-        # Only the displacement of the points is periodic
-        pcoords_ext = [ne + np.pad(p - n, pad, mode='wrap') for ne, p, n in zip(ncoords_ext, pcoords, ncoords)]
+        # Only the displacement of the points is periodic, except if the grid is closed on itself
+        pcoords_ext = [np.pad(p, pad, mode='wrap') if self._is_closed(ax, pcoords) else ne + np.pad(p - n, pad, mode='wrap')
+                       for ax, (ne, p, n) in enumerate(zip(ncoords_ext, pcoords, ncoords))]
         inner = tuple(slice(n, n + size) for (n, _), size in zip(pad, self.shape))
         return [np.array(v)[inner].copy() for v in func(*pcoords_ext, *ncoords_ext)]
 
@@ -431,16 +432,26 @@ class CurvilinearGrid(CartesianGrid):
         if not (np.min(self.J) > 0 or np.max(self.J) < 0):
             raise GridError('Curvilinear transformation folds the grid: its jacobian must not change sign')
 
+    def _is_closed(self, ax, pcoords, ratio=3):
+        """Report whether the grid is closed on itself along a periodic axis (around a cylinder for example): the
+        distance between the last points and the first ones is similar to that between two consecutive points."""
+        if self.bc[2*ax] != 'P':
+            return False
+        gap = np.sqrt(sum((p.take(0, axis=ax) - p.take(-1, axis=ax))**2 for p in pcoords))
+        dist = np.sqrt(sum(np.diff(p, axis=ax)**2 for p in pcoords))
+        return bool(np.all(gap < ratio * dist.max(axis=ax)) and np.all(gap > dist.min(axis=ax) / ratio))
+
     def _check_periodicity(self, pcoords, ncoords, ratio=3):
         """The displacement of the points must be periodic along the periodic axes : it can't change more
-        between the last point and the first one than between two consecutive points."""
-        for ax in (i for i in range(self.ndim) if self.bc[2*i] == 'P'):
+        between the last point and the first one than between two consecutive points. The grid can also be closed."""
+        for ax in (i for i in range(self.ndim) if self.bc[2*i] == 'P' and not self._is_closed(i, pcoords)):
             for p, n in zip(pcoords, ncoords):
                 shift = p - n
                 jump = np.abs(shift.take(0, axis=ax) - shift.take(-1, axis=ax)).max()
                 if jump > ratio * np.abs(np.diff(shift, axis=ax)).max() + 1e-6 * min(self.steps):
                     raise GridError(f"Curvilinear transformation is not periodic along {'xyz'[ax]}: the displacement "
-                                    "of the points must be the same on both sides of a periodic domain")
+                                    "of the points must be the same on both sides of a periodic domain, or "
+                                    "the grid must be closed (without repeating the first points)")
 
     def check_metrics(self, rtol=1e-8):
         """Check metrics."""

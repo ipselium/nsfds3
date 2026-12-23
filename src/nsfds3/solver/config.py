@@ -129,9 +129,10 @@ class Solver:
 
     def __init__(self, vsc=True, cpt=True, vrt=True, flt=True,
                  xnu_n=0.4, xnu_0=0.01, nt=50, ns=10, cfl=0.5,
-                 save=True, save_p=True, nan_check=False, resume=False, timings=False):
+                 save=True, save_p=True, nan_check=False, resume=False, timings=False, iso=False):
 
         self.vsc = vsc
+        self.iso = iso
         self.cpt = cpt
         self.vrt = vrt
         self.flt = flt
@@ -236,6 +237,7 @@ class Solver:
     def __str__(self):
         s = "\n[Solver]"
         s += f"\n\t- Viscous fluxes   : {self.vsc}"
+        s += f"\n\t- Isothermal walls : {self.iso}"
         s += f"\n\t- Selective filter : {self.flt} [nu_0={self.xnu_0}, nu_n={self.xnu_n}]"
         s += f"\n\t- Shock capture    : {self.cpt}"
         s += f"\n\t- Vorticity        : {self.vrt}"
@@ -700,6 +702,7 @@ class CfgSetup:
         nan_check                   -> self.sol.nan_check = False
         resume                      -> self.sol.resume = False
         viscous fluxes              -> self.sol.vsc = True
+        isothermal walls            -> self.sol.iso = False
         vorticity                   -> self.sol.vrt = True
         shock capture               -> self.sol.cpt = True
         selective filter            -> self.sol.flt = True
@@ -846,6 +849,7 @@ class CfgSetup:
         cfg.set('solver', 'save fields', str(self.sol.save))
         cfg.set('solver', 'save pressure', str(self.sol.save_p))
         cfg.set('solver', 'viscous fluxes', str(self.sol.vsc))
+        cfg.set('solver', 'isothermal walls', str(self.sol.iso))
         cfg.set('solver', 'vorticity', str(self.sol.vrt))
         cfg.set('solver', 'shock capture', str(self.sol.cpt))
         cfg.set('solver', 'selective filter', str(self.sol.flt))
@@ -995,6 +999,7 @@ class CfgSetup:
                           timings=CFG_SOL.getboolean('timings', False),
                           nan_check=CFG_SOL.getboolean('nan_check', False),
                           resume=CFG_SOL.getboolean('resume', False),
+                          iso=CFG_SOL.getboolean('isothermal walls', False),
                           )
 
         CFG_SRC = self._cfg['sources']

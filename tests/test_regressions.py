@@ -13,6 +13,7 @@ import io
 import itertools
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -713,6 +714,191 @@ class AdiabaticWalls(unittest.TestCase):
         for curvilinear in (False, True):
             measured, expected = self.decay(0, curvilinear=curvilinear, options='')
             self.assertAlmostEqual(measured, expected, delta=0.02)
+
+
+class IsothermalWalls(unittest.TestCase):
+    """With `isothermal walls = True`, the temperature of the walls is T0."""
+
+    options = 'isothermal walls=True\nshock capture=False\n'
+
+    def test_decay(self):
+        """Temperature mode that is null on 2 walls. Its mean is also null: pressure does not change."""
+        n, h, nt = 41, 1e-6, 1000
+        for axis, ndim in ((0, 2), (1, 2), (2, 3)):
+            shape = tuple(n if i == axis else 13 for i in range(ndim))
+            bc = ''.join('WW' if i == axis else 'PP' for i in range(ndim))
+            cfg = simple_cfg(shape, bc, steps=(h, ) * ndim, solver=self.options)
+            mode = np.sin(2 * np.pi * np.meshgrid(*[np.arange(i) for i in shape], indexing='ij')[axis] / (n - 1))
+            fields = {name: np.zeros(shape) for name in ('ru', 'rv', 'rw')[:ndim]}
+            solver = cFdtd(cfg, CartesianGrid(shape, steps=(h, ) * ndim, bc=bc),
+                           OldFields(r=cfg.tp.p0 / cfg.tp.R / (cfg.tp.T0 + mode), re=np.full(shape, cfg.tp.p0 / (cfg.tp.gamma - 1)), **fields))
+            advance(solver, cfg, nt)
+            temp = np.array(solver.p) / np.array(solver.r) / cfg.tp.R - cfg.tp.T0
+            alpha = cfg.tp.k / cfg.tp.rho0 / cfg.tp.Cp
+            with self.subTest(axis=axis, ndim=ndim):
+                walls = np.moveaxis(temp, axis, 0)[[0, -1]]
+                self.assertLess(abs(walls).max(), 1e-3)
+                self.assertAlmostEqual((temp * mode).sum() / (mode**2).sum(), np.exp(-alpha * (2 * np.pi / (n - 1) / h)**2 * nt * cfg.dt), delta=0.02)
+
+    def attenuation(self, isothermal):
+        """Return the measured and theoretical (Kirchhoff) attenuations of a plane wave in a duct."""
+        nx, ny, delta, dy = 40, 41, 2e-6, 1e-6
+        nu = 1.5e-5
+        wavelength = 2 * np.pi * 343 * delta**2 / 2 / nu
+        steps = (wavelength / nx, dy)
+        cfg = simple_cfg((nx, ny), 'PPWW', steps=steps, solver=f'isothermal walls={isothermal}\nshock capture=False\n')
+        tp = cfg.tp
+        wave = np.cos(2 * np.pi * np.arange(nx) / nx)[:, None] * np.ones((nx, ny))
+        solver = cFdtd(cfg, CartesianGrid((nx, ny), steps=steps, bc='PPWW'), Fields(p=10 * wave, vx=10 * wave / tp.rho0 / tp.c0))
+        period = int(wavelength / tp.c0 / cfg.dt)
+        amplitudes = []
+        for _ in range(2):
+            advance(solver, cfg, period)
+            amplitudes.append(abs(np.fft.fft(np.array(solver.p).mean(axis=1))[1]))
+        measured = np.log(amplitudes[0] / amplitudes[1]) / (period * cfg.dt)
+
+        k, nu, alpha = 2 * np.pi / wavelength, tp.mu / tp.rho0, tp.k / tp.rho0 / tp.Cp
+        omega = k * tp.c0
+        for _ in range(50):
+            fv, ft = [np.tanh(q) / q for q in (np.sqrt(1j * omega / d) * (ny - 1) * dy / 2 for d in (nu, alpha))]
+            omega = k * tp.c0 * np.sqrt((1 - fv) / (1 + (tp.gamma - 1) * ft * isothermal))
+        return measured, omega.imag + k**2 / 2 * (4 / 3 * nu + (tp.gamma - 1) * alpha)
+
+    def test_attenuation(self):
+        for isothermal in (True, False):
+            measured, expected = self.attenuation(isothermal)
+            with self.subTest(isothermal=isothermal):
+                self.assertAlmostEqual(measured / expected, 1, delta=0.05)
+
+    def test_without_viscosity(self):
+        """The option has no effect if fluid slips along the walls."""
+        out = []
+        for isothermal in (True, False):
+            cfg = simple_cfg((40, 40), 'WWWW', solver=f'viscous fluxes=False\nisothermal walls={isothermal}\n')
+            p = np.zeros((40, 40))
+            p[5:9, 5:9] = 100
+            solver = cFdtd(cfg, CartesianGrid((40, 40), steps=(1., 1.), bc='WWWW'), Fields(p=p))
+            advance(solver, cfg, 20)
+            out.append(np.array(solver.p))
+        np.testing.assert_array_equal(*out)
+
+    def test_configuration(self):
+        for value in (True, False):
+            cfg = simple_cfg((40, 40), 'WWWW', solver=f'isothermal walls={value}\n')
+            path = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name)) / 'copy.conf'
+            cfg.write(path)
+            self.assertIs(CfgSetup(path).sol.iso, value)
+
+
+class BoundaryLayers(unittest.TestCase):
+    """A warning is displayed if the grid can't describe the viscous boundary layers."""
+
+    def test_warning(self):
+        obs = [Obstacle((14, 14), (12, 12), env=(40, 40), bc='WWWW')]
+        for step, bc, vsc, obstacles, expected in ((1e-2, 'WWWW', True, [], True), (1e-2, 'WWWW', False, [], False),
+                                                   (1e-2, 'PPPP', True, [], False), (1e-2, 'PPPP', True, obs, True),
+                                                   (1e-6, 'WWWW', True, obs, False)):
+            cfg = simple_cfg((40, 40), bc, steps=(step, step), solver=f'viscous fluxes={vsc}\n')
+            msh = CartesianGrid((40, 40), steps=(step, step), bc=bc, obstacles=obstacles)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                FDTD(cfg, msh, ics=Fields(), quiet=False, overwrite=True)
+            with self.subTest(step=step, bc=bc, vsc=vsc):
+                self.assertEqual('too coarse' in out.getvalue(), expected)
+
+    def test_refined_walls(self):
+        """The distance of the first point matters, not the steps."""
+        cfg = simple_cfg((40, 40), 'PPWW', steps=(1e-2, 1e-2))
+        out = io.StringIO()
+        msh = CurvilinearGrid((40, 40), steps=(1e-2, 1e-2), bc='PPWW', curvfunc=lambda x, y: (x.copy(), 1e-4 * y))
+        with contextlib.redirect_stdout(out):
+            FDTD(cfg, msh, ics=Fields(), quiet=False, overwrite=True)
+        self.assertNotIn('too coarse', out.getvalue())
+
+
+class ClosedGrid(unittest.TestCase):
+    """Grid closed on itself, around a cylinder."""
+
+    @staticmethod
+    def ring(x, y, n=96):
+        theta = 2 * np.pi * x / n
+        return (15 + y) * np.cos(theta), (15 + y) * np.sin(theta)
+
+    def test_jacobian(self):
+        for bc, curvfunc in (('PPWW', self.ring), ('WWPP', lambda x, y: self.ring(y, x))):
+            shape = (96, 40) if bc == 'PPWW' else (40, 96)
+            msh = CurvilinearGrid(shape, steps=(1., 1.), origin=(0, 0), bc=bc, curvfunc=curvfunc)
+            with self.subTest(bc=bc):
+                self.assertLess(np.ptp(np.abs(msh.J), axis=bc.index('P') // 2).max(), 1e-10)
+
+    def test_rotation(self):
+        """The location of the periodic boundary does not matter."""
+        out = []
+        for n in (0, 31):
+            cfg = simple_cfg((96, 40), 'PPWW', solver='viscous fluxes=False\n')
+            msh = CurvilinearGrid((96, 40), steps=(1., 1.), origin=(0, 0), bc='PPWW', curvfunc=self.ring)
+            x, y = self.ring(np.array(float(n)), np.array(15.))
+            solver = cFdtd(cfg, msh, Fields(p=np.ascontiguousarray(100 * np.exp(-((msh.xp - x)**2 + (msh.yp - y)**2) / 20))))
+            advance(solver, cfg, 60)
+            out.append(np.roll(acoustic_pressure(solver), -n, axis=0))
+        self.assertGreater(abs(out[0]).max(), 1)
+        self.assertLess(abs(out[0] - out[1]).max(), 1e-6)
+
+    def test_repeated_points(self):
+        with self.assertRaises(GridError):
+            CurvilinearGrid((96, 40), steps=(1., 1.), origin=(0, 0), bc='PPWW', curvfunc=lambda x, y: self.ring(x, y, n=95))
+
+
+class ClassicalFlows(unittest.TestCase):
+    """Examples of docs/source/examples/flows."""
+
+    def simulate(self, name, nt=None, prepare=None):
+        import runpy
+        source = pathlib.Path(__file__).parent.parent / 'docs' / 'source' / 'examples' / 'flows'
+        path = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name))
+        shutil.copy(source / 'flows.py', path)
+        text = (source / f'{name}.conf').read_text()
+        if nt:
+            text = re.sub(r'(?m)^nt = .*$', f'nt = {nt}', text)
+        (path / f'{name}.conf').write_text(text)
+        script = runpy.run_path(str(path / 'flows.py'))
+        if prepare:
+            prepare(script)
+        return script['simulate'](path / f'{name}.conf', quiet=True)
+
+    def test_theory(self):
+        for name, nt, limit in (('poiseuille', 6000, 0.005), ('couette', 6000, 0.005), ('rayleigh', 2000, 0.005),
+                                ('taylor_green', 2000, 0.002), ('lamb_oseen', 800, 0.02),
+                                ('oscillating_plate', 2000, 0.003), ('womersley', 2000, 0.005), ('sod', None, 0.005),
+                                ('kelvin_helmholtz', 1800, 0.04)):
+            with self.subTest(name=name):
+                self.assertLess(self.simulate(name, nt).error(), limit)
+
+    def test_taylor_couette(self):
+        """The steady flow is reached too late : start from it, and check that it remains."""
+        def prepare(script):
+            fields = script['TaylorCouette'].fields
+            script['TaylorCouette'].fields = lambda flow, t: fields(flow, 1)
+
+        self.assertLess(self.simulate('taylor_couette', 2000, prepare).error(), 0.003)
+
+    def test_cavity(self):
+        """The steady flow is reached too late : only check that the vortex appears, and that mass is conserved.
+        The velocity of the lid is discontinuous at the corners : the flow rate is not null, but proportional to the step."""
+        flow = self.simulate('cavity', 1500)
+        vx, _ = flow.velocity()
+        self.assertAlmostEqual(flow.reynolds, 100, delta=0.5)
+        self.assertLess(vx.min(), -0.05 * flow.speed)
+        self.assertAlmostEqual(np.asarray(flow.csolver.r).mean() / flow.density, 1, delta=1e-3)
+        line = vx[len(vx) // 2]
+        self.assertLess(abs(line.sum() - line[-1] / 2), 0.5 * flow.speed)
+
+    def test_cylinder(self):
+        """The simulation of the vortex street is too long : only check its beginning."""
+        flow = self.simulate('cylinder', 400)
+        self.assertAlmostEqual(flow.reynolds, 100, delta=1)
+        self.assertLess(np.hypot(*flow.velocity()).max(), 2 * flow.speed)
+        self.assertLess(abs(flow.velocity()[0][:, -1] / flow.speed - 1).max(), 0.01)
 
 
 class Resume(unittest.TestCase):

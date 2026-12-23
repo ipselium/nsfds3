@@ -66,6 +66,7 @@ This file can contain the following entries.
    save fields = True|False          # Whether or not to save fields
    save pressure = True|False        # Whether or not to save pressure
    viscous fluxes = True|False       # Compute viscous fluxes (without them, fluid slips along the walls)
+   isothermal walls = True|False     # Walls at temperature t0 (adiabatic by default). Needs viscous fluxes
    vorticity = True|False            # Compute vorticity
    shock capture = True|False        # Shock capture procedure
    selective filter = True|False     # Selective filter
@@ -195,9 +196,14 @@ The behaviour of the fluid at the walls (`W`) depends on `viscous fluxes`:
 - with `viscous fluxes = False`, the fluid slips along the walls: only the velocity normal to the
   wall is cancelled. A plane wave propagates in a duct without loss.
 - with `viscous fluxes = True`, the fluid sticks to the walls: the whole velocity is cancelled.
-  The walls are adiabatic: no heat flows through them.
-  The grid must be fine enough to describe the viscous boundary layers. Otherwise, the waves are slowed
-  down and damped too much in narrow ducts.
+  The walls are adiabatic by default: no heat flows through them. With `isothermal walls = True`, their
+  temperature is `t0`.
+
+With viscous fluxes, the grid must be fine enough to describe the boundary layers, whose thickness is
+`sqrt(nu / (pi * f))` at the frequency `f`: 0.07 mm at 1 kHz in air. Otherwise, the waves are damped too much along
+the walls. With 3 steps in this thickness, the attenuation in a duct is within 7 % of the theory. A warning is displayed
+if the thickness is smaller than the first step near the walls at all the frequencies of the simulation. If
+these losses don't matter, use `viscous fluxes = False`.
 
 About the *selective filter*
 ============================
@@ -208,6 +214,9 @@ As it is applied at each time iteration, what matters is the ratio of `selective
 to `cfl`, which should be at least 0.7. A warning is displayed otherwise. With the default
 values (0.4 and 0.5), a wave described by 10 points per wavelength loses less than 0.01 % of its amplitude
 per wavelength.
+
+The filter also slightly smooths the viscous boundary layers. Without obstacles, a lower strength can be more accurate:
+see the Womersley flow in :doc:`classical_flows`.
 
 About the *time step*
 =====================

@@ -110,6 +110,7 @@ class FDTD:
 
         self._check_filter()
         self._check_cfl()
+        self._check_boundary_layers()
 
         # Initialize timer
         self._timings = {}
@@ -170,6 +171,36 @@ class FDTD:
             print('[bold bright_magenta]Warning : time step may be too large to be stable on this grid '
                   f'(effective cfl of {self.cfg.sol.cfl * distortion:.2f}).\n'
                   f'Set `cfl` to {int(100 * limit / distortion) / 100:.2f} or less.')
+
+    def _wall_step(self):
+        """Largest distance between a wall and the first points of the fluid (0 without wall)."""
+        step = 0
+        for face in [*self.msh.obstacles.faces, *self.msh.bounds.faces]:
+            first = face.cn[face.axis][0] + face.normal
+            if face.bc != 'W' or face.covered or not 0 <= first < self.msh.shape[face.axis]:
+                continue
+            wall = tuple(slice(c[0], c[1] + 1) for c in face.cn)
+            fluid = tuple(slice(first, first + 1) if i == face.axis else s for i, s in enumerate(wall))
+            step = max(step, float(numpy.sqrt(sum((ax[wall] - ax[fluid])**2 for ax in self.msh.paxis)).min()))
+        return step
+
+    def _check_boundary_layers(self):
+        """Warn if the grid is too coarse to describe the viscous boundary layers.
+
+        Note
+        ----
+        The thickness of an oscillating boundary layer is sqrt(nu / (pi * f)). The warning is only displayed if it is
+        smaller than the grid step at the lowest frequency of the simulation, and thus at all frequencies.
+        The attenuation in a duct is then up to 15 times too high.
+        """
+        if self.quiet or not self.cfg.sol.vsc or not self.cfg.sol.nt:
+            return
+        step = self._wall_step()
+        delta = numpy.sqrt(self.cfg.tp.mu / self.cfg.tp.rho0 / (numpy.pi * self.cfg.frequencies[0]))
+        if step > delta:
+            print('[bold bright_magenta]Warning : grid is too coarse to describe the viscous boundary layers '
+                  f'(at most {delta:.1e} m thick, for a step of {step:.1e} m near the walls).\n'
+                  'Waves will be damped too much along the walls. Refine the grid, or set `viscous fluxes = False`.')
 
     def _log(self):
         """Display informations about the simulation."""
