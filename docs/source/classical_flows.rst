@@ -167,6 +167,21 @@ Configuration: :download:`cylinder.conf <examples/flows/cylinder.conf>`
 
    <video src="_static/cylinder.mp4" width="100%" controls loop muted></video>
 
+Vortex street behind a square bar
+=================================
+
+A uniform flow enters through the absorbing sides of the domain, and meets a square bar. At a Reynolds number of 100, vortices are shed alternately.
+The Strouhal number is 0.149 (0.14 to 0.15 in the literature). The movie shows the vorticity. This flow is not in `flows.py`::
+
+   nsfds3 solve -c vortex_street.conf
+   python movie.py vortex_street.conf wz
+
+Configuration: :download:`vortex_street.conf <examples/flows/vortex_street.conf>`, movie: :download:`movie.py <examples/flows/movie.py>`
+
+.. raw:: html
+
+   <video src="_static/vortex_street.mp4" width="100%" controls loop muted></video>
+
 References
 ==========
 

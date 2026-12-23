@@ -12,6 +12,8 @@ Next version (not released yet)
   configuration file. See :doc:`tuto_config_file`.
 - New option `medium = water`: propagation in water, with the equation of Tait. See :doc:`tuto_config_file`.
 - New option `obstacles`: obstacles can be described in the configuration file, without python file.
+- New examples, with their configuration files and movies: oscillating faces, curvilinear grids, and acoustic streaming. See
+  :doc:`acoustics_examples`.
 - The path given to `file` in the configuration file can be written without quotes (`file = ../file.py`).
 
 Version 1.2.1
