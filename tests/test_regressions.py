@@ -10,6 +10,7 @@ import ctypes
 import itertools
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,11 @@ from unittest import mock
 _HOME = tempfile.TemporaryDirectory()
 os.environ['HOME'] = _HOME.name
 
+import matplotlib
+matplotlib.use('agg')
+import matplotlib.pyplot as plt
 import numpy as np
+import plotly.graph_objects as go
 
 from libfds import cfdtd
 from libfds.cfdtd import cFdtd
@@ -29,6 +34,7 @@ from libfds.filters import laplacian, sfilter
 from nsfds3 import main
 from nsfds3.cpgrid import CartesianGrid, CurvilinearGrid, Obstacle, build_mesh
 from nsfds3.cpgrid.utils import GridError
+from nsfds3.graphics import MPLViewer
 from nsfds3.materials import Air
 from nsfds3.solver import CfgSetup, FDTD
 from nsfds3.solver.sources import Source
@@ -625,6 +631,57 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(used.cfgfile, cfg.cfgfile)
         with self.assertRaises(SystemExit):
             self.run_main('show', 'frame', '-d', str(cfg.files.directory / 'missing.hdf5'))
+
+
+class Graphics(unittest.TestCase):
+    """Views, probes and movies."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = []
+        for shape, prb in (((60, 50), (12, 30)), ((40, 36, 32), (12, 30, 20))):
+            cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps={(1., ) * len(shape)}\nbc={"WW" * len(shape)}\n'
+                           f'[solver]\nnt=20\nns=10\nvorticity=True\n[probes]\nlocations=({prb}, )\n'
+                           f'[sources]\non=(True, )\norigin=({(20, ) * len(shape)}, )\nS0=(1e3, )\n')
+            msh = build_mesh(cfg)
+            FDTD(cfg, msh, quiet=True).run()
+            cls.cases.append((cfg, msh))
+
+    def tearDown(self):
+        plt.close('all')
+
+    def test_show_domains(self):
+        with mock.patch.object(go.Figure, 'show') as show:
+            for _, msh in self.cases:
+                msh._computation_domains.show(domains=True)
+        show.assert_called_once()
+        self.cases[0][1].show(domains=True)
+
+    def test_colors_of_fields_that_do_not_change_sign(self):
+        for cfg, _ in self.cases:
+            for view in ('p', 'rho', 'e'):
+                with self.subTest(ndim=len(cfg.geo.shape), view=view), MPLViewer(cfg) as viewer:
+                    viewer.show(view=view, iteration=20)
+                    fig = plt.gcf()
+                    image = [c for ax in fig.axes for c in (*ax.images, *ax.collections) if c.get_array() is not None][0]
+                    colors = np.asarray(image.norm(image.get_array()))
+                    self.assertGreater(np.ptp(colors), 0.2)
+                    self.assertAlmostEqual(float(np.median(colors)), 0.5, delta=0.2)
+
+    def test_probe_labels(self):
+        for (cfg, _), label in zip(self.cases, ('@(12, 30)', '@(12, 30, 20)')):
+            with MPLViewer(cfg) as viewer:
+                viewer.probes()
+                self.assertEqual(plt.gca().get_legend().get_texts()[0].get_text(), label)
+                viewer.spectrogram()
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'ffmpeg is needed')
+    def test_movie(self):
+        for cfg, _ in self.cases:
+            for view in ('p', 'rho', 'wz'):
+                with self.subTest(ndim=len(cfg.geo.shape), view=view), MPLViewer(cfg) as viewer:
+                    viewer.movie(view=view, dpi=40)
+                    self.assertGreater((cfg.files.directory / f'test_{view}.mkv').stat().st_size, 1000)
 
 
 if __name__ == '__main__':

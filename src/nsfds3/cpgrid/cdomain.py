@@ -232,6 +232,8 @@ class ComputationDomains:
 
     def show(self, obstacles=True, domains=False, bounds=True, only_mesh=True, **kwargs):
         """Plot 3d representation of computation domain."""
+        if not hasattr(self, '_mask'):    # The mask is needed by the viewer
+            self = type(self)(self.shape, self.obstacles, self.bc, self.bz_n, self.stencil, free=False)
         viewer = CPViewer(self)
         viewer.show(obstacles=obstacles, domains=domains, bounds=bounds, only_mesh=only_mesh, **kwargs)
 

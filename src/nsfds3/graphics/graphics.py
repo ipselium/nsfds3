@@ -58,6 +58,24 @@ class ViewerError(Exception):
     """Exception raised from the viewer."""
 
 
+def _get_norm(var, vmin, vmax):
+    """Return norm centered on 0, or on the median value for fields that do not change sign (rho, e, ...)."""
+    midpoint = 0
+    if vmin > 0 or vmax < 0:
+        median = float(_np.nanmedian(var))
+        midpoint = median if vmin < median < vmax else (vmin + vmax) / 2
+    return MidPointNorm(vmin=vmin, vmax=vmax, midpoint=midpoint)
+
+
+def _get_ticks(norm):
+    """Return ticks of the colorbar. vmin is omitted if too close to the midpoint."""
+    if norm.vmax == norm.midpoint:
+        return []
+    if abs(norm.vmin - norm.midpoint) / abs(norm.vmax - norm.midpoint) > 0.33:
+        return [norm.vmin, norm.midpoint, norm.vmax]
+    return [norm.midpoint, norm.vmax]
+
+
 class MeshViewer:
     """Graphical tool to visualize Mesh instances graphically.
 
@@ -109,7 +127,10 @@ class MeshViewer:
         else:
             fig, *_ = self._frame2d(**kwargs)
 
-        fig.show()
+        if isinstance(fig, _go.Figure):
+            fig.show()
+        else:
+            _plt.show()     # fig.show() would not wait for the window to be closed
 
     def _frame3d(self, cbar=False, **kwargs):
 
@@ -202,7 +223,7 @@ class MeshViewer:
             self.objects(*args, self.msh.obstacles, **kwargs.get('kwargs_obstacles'))
 
         if kwargs.get('domains'):
-            self.objects(*args, self.msh.domains, **kwargs.get('kwargs_domains'))
+            self.objects(*args, self.msh.xdomains, **kwargs.get('kwargs_domains'))
 
         if 'A' in self.msh.bc:
             self.objects(*args, self.msh.buffer, **kwargs.get('kwargs_buffer'))
@@ -499,12 +520,12 @@ class MPLViewer(MeshViewer):
 
         var = self.data.get(view=view, iteration=iteration)
 
-        if not vmin:
+        if vmin is None:
             vmin = _np.nanmin(var)
-        if not vmax:
+        if vmax is None:
             vmax = _np.nanmax(var)
 
-        norm = MidPointNorm(vmin=vmin, vmax=vmax, midpoint=0)
+        norm = _get_norm(var, vmin, vmax)
 
         fig, ax = self._frame(var, norm, decimate=decimate, **kwargs)
 
@@ -529,18 +550,11 @@ class MPLViewer(MeshViewer):
         im = ax.pcolorfast(self.x[::dx, ::dy], self.y[::dx, ::dy], var[::dx, ::dy][:-1, :-1].T, cmap=cmap, norm=norm, animated=True)
 
         # Colorbar
-        midpoint = _np.nanmean(var) if norm.vmin > 0 and norm.vmax > 0 else 0
-        if norm.vmax == 0:
-            ticks = []
-        elif abs(norm.vmin - midpoint) / norm.vmax > 0.33:
-            ticks = [norm.vmin, midpoint, norm.vmax]
-        else:
-            ticks = [midpoint, norm.vmax]
-        _plt.colorbar(im, cax=ax_bar, ticks=ticks)
+        _plt.colorbar(im, cax=ax_bar, ticks=_get_ticks(norm))
 
         # Nans & Probes
         if kwargs.get('nans'):
-            nans =  _np.argwhere(_np.isnan(var.T))
+            nans =  _np.argwhere(_np.isnan(var))
             nans = _np.array([(self.x[ix, iy], self.y[ix, iy]) for ix, iy in nans]).T
             ax.plot(*nans, 'r.')
 
@@ -565,12 +579,7 @@ class MPLViewer(MeshViewer):
         ims.append(ax_zy.pcolorfast(self.z[self.i_zy, ::dy, ::dz], self.y[self.i_zy, ::dy, ::dz], var[:, ::dy, ::dz][self.i_zy, :-1, :-1], cmap=cmap, norm=norm))
 
         # Colorbar
-        midpoint = _np.nanmean(var) if norm.vmin > 0 and norm.vmax > 0 else 0
-        if abs(norm.vmin - midpoint) / norm.vmax > 0.33:
-            ticks = [norm.vmin, midpoint, norm.vmax]
-        else:
-            ticks = [midpoint, norm.vmax]
-        fig.colorbar(ims[0], cax=ax_bar, ticks=ticks)
+        fig.colorbar(ims[0], cax=ax_bar, ticks=_get_ticks(norm))
 
         # Probes
         if self.cfg.prb and kwargs.get('probes'):
@@ -595,14 +604,14 @@ class MPLViewer(MeshViewer):
                  'rho': r'$\rho$ [kg.m$^3$]',
                  'vx': r'$v_x$ [m/s]',
                  'vy': r'$v_y$ [m/s]',
-                 'vz': r'$v_y$ [m/s]',
+                 'vz': r'$v_z$ [m/s]',
                  'wx': r'$\omega_x$ [m/s]',
                  'wy': r'$\omega_y$ [m/s]',
                  'wz': r'$\omega_z$ [m/s]',
                  're': r'$\rho e$ [kg$^2$.m$^{-1}$.s$^{-2}$]',
                  'ru': r'$\rho v_x$ [kg.m$^{-2}$/s]',
                  'rv': r'$\rho v_y$ [kg.m$^{-2}$/s]',
-                 'rw': r'$\rho v_y$ [kg.m$^{-2}$/s]'}
+                 'rw': r'$\rho v_z$ [kg.m$^{-2}$/s]'}
 
         metadata = dict(title=title, filename=f'{title}_{view}.mkv',
                         view=view, var=views[view], comment='Made with nsfds3')
@@ -632,9 +641,9 @@ class MPLViewer(MeshViewer):
         ti = time.perf_counter()
         data = self.data.get_iterator(view=view, nt=nt)
         vmin, vmax = self.data.reference(view=view, ref=ref, decimate=decimate, maxref=maxref)
-        norm = MidPointNorm(vmin=vmin, vmax=vmax, midpoint=0)
         print(f'Done in {time.perf_counter() - ti:.2f} s')
         i, var = next(data)
+        norm = _get_norm(var, vmin, vmax)
         fig, im = self._frame(var, norm, iteration=i, decimate=decimate, **kwargs)
         fig.canvas.manager.full_screen_toggle()
 
@@ -685,8 +694,8 @@ class MPLViewer(MeshViewer):
 
         _, ax = _plt.subplots(figsize=figsize)
         for i, c in enumerate(locs):
-            ax.plot(t, p[i, :] - self.cfg.tp.p0,
-                    label=f'@{tuple([self.axis[i][tuple(c)] for i in range(len(p.shape))])}')
+            position = ', '.join(f'{ax_[tuple(c)]:.4g}' for ax_ in self.axis)
+            ax.plot(t, p[i, :] - self.cfg.tp.p0, label=f'@({position})')
         ax.set_xlim(t.min(), t.max())
         ax.set_xlabel('Time [s]')
         ax.set_ylabel('Pressure [Pa]')
@@ -733,7 +742,7 @@ class MPLViewer(MeshViewer):
             fig.colorbar(im, ax=ax[i], label=f'probe {i}')
 
         ax[-1].set_xlabel('Time [s]')
-        ax[0].set_title('Square spectrum magitude')
+        ax[0].set_title('Square spectrum magnitude')
         _plt.show()
 
     def close(self):

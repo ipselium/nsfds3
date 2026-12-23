@@ -27,11 +27,11 @@ jobs:
       # The libfds repository is private: a read-only deploy key is required to get it
       HAS_KEY: ${{ secrets.LIBFDS_DEPLOY_KEY != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: nsfds3
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
 
