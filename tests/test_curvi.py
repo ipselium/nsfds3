@@ -58,7 +58,7 @@ cfgfile = '/home/cdesjouy/.nsfds3/nsfds3.conf'
 cfg = CfgSetup(cfgfile)
 args, kwargs = cfg.get_mesh_config()
 kwargs['bc'] = 'PPWW'
-msh = CurvilinearGrid(*args, curvilinear_func=func, **kwargs)
+msh = CurvilinearGrid(*args, curvfunc=func, **kwargs)
 #print(msh)
 #print(msh.domains)
 

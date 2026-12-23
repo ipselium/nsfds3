@@ -28,6 +28,7 @@ Solver
 - Resuming a simulation no longer restarts from scratch, and works after a stop between two saves.
 - `nan_check` stops the simulation and reports the iteration and position of the NaN.
 - `norm = True` is now consistent for viscosity and thermal conduction.
+- Fixed the radius `R` of annular sources in 2d: 2d simulations with a non-zero `R` should be run again.
 - `bz filter order` is taken into account.
 - Fixed buffer zones on the right, back and top sides, and in the z direction.
 - Fixed periodic conditions and shock capture in 3d.

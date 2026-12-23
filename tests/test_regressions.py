@@ -417,6 +417,25 @@ class InitialConditions(unittest.TestCase):
                         ics.super_gaussian(origin[:-1])
 
 
+class AnnularSource(unittest.TestCase):
+
+    def test_radius(self):
+        """The maximum of an annular source must be at a distance R of its center."""
+        d, n, c, R = 0.01, 81, 40, 20
+        for shape in ((n, n), (n, n, 24)):
+            for curvilinear in (False, True):
+                with self.subTest(ndim=len(shape), curvilinear=curvilinear):
+                    origin = tuple(s // 2 for s in shape)
+                    grid = CurvilinearGrid if curvilinear else CartesianGrid
+                    msh = grid(shape, steps=(d, ) * len(shape), bc='WW' * len(shape))
+                    ics = CustomInitialConditions(simple_cfg(shape, 'WW' * len(shape)), msh)
+                    p = ics.super_gaussian(origin, k=2, Bx=5 * d, Rx=R * d)
+                    p = p if p.ndim == 2 else p[:, :, origin[2]]
+                    for line in (p[c:, c], p[c::-1, c], p[c, c:], p[c, c::-1]):
+                        self.assertEqual(np.argmax(line), R)
+                        self.assertAlmostEqual(line.max(), 1)
+
+
 class NanAndResidual(unittest.TestCase):
 
     def test_nan_stops_simulation(self):

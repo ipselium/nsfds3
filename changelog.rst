@@ -21,6 +21,7 @@ Fix
 - Pressure when save pressure is False.
 - Display of domains, density, energy, probes and NaN (2d).
 - CustomInitialConditions.super_gaussian.
+- Radius of annular sources in 2d (libfds).
 - Compatibility with recent numpy, h5py and setuptools.
 
 

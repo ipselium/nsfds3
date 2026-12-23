@@ -426,7 +426,7 @@ class SourceSet:
         Parameter amplitude is 1 by default for each source.
         Can be float for a single source or tuple of floats for multiple sources.
     Bx, By, Bz: float or (float, ). Optional.
-        Width :math:`B_x, B_y, B_z` of the sources.
+        Width :math:`B_x, B_y, B_z` of the sources in m.
         Parameter width is 0.1 by default for each source.
         Can be positive int for a single source or tuple of positive ints for multiple sources.
     k1, k2, k3, k: int or (int, ). Optional.
@@ -434,7 +434,7 @@ class SourceSet:
         Parameter order is 2 by default for each source.
         Can be int for a single source or tuple of positive ints for multiple sources.
     Rx: float or (float, ). Optional.
-        Radius for the case of annular source. 0 by default.
+        Radius in m for the case of annular source (requires an even k). 0 by default.
         Can be float for a single source or tuple of floats for multiple sources.
     on: bool or (bool, ). Optional
         Whether source is on or not.
@@ -457,8 +457,8 @@ class SourceSet:
     Example
     -------
     # Declare 2 initial conditions, the first one located at (100, 100) with an amplitude of 10
-    # and a x-width of 0.1 grid points. The second source is located at (150, 150) with the same
-    # amplitude and a x-width of 0.2 grid points
+    # and a x-width of 0.1 m. The second source is located at (150, 150) with the same
+    # amplitude and a x-width of 0.2 m
     s = SourceSet(origin=((100, 100), (150, 150)), S0=10, Bx=(0.1, 0.2))
 
     """

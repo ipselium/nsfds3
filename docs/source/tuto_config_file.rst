@@ -50,9 +50,9 @@ This file can contain the following entries.
    on = (True, )                     # Whether or not to setup each source
    origin = ((50, 40), )             # Origins of the sources (tuple of tuples)
    S0 = (1e4, )                      # Amplitudes of the sources
-   Bx = (5, )                        # Widths of the sources following x (also By and Bz)
+   Bx = (5, )                        # Widths [m] of the sources following x (also By and Bz)
    kx = (2, )                        # Orders of the sources following x (also ky, kz, and k)
-   R = (0, )                         # Radius of the sources (annular sources)
+   R = (0, )                         # Radius [m] of the sources (annular sources)
    evolution = ()                    # Time evolution of the sources (initial pulses if not provided)
 
    [solver]
@@ -245,10 +245,21 @@ It is possible to declare sources as follows::
 
 In this example, two `sources` are specified for a 2d configuration:
 
-	* the first one is located at `(50, 40)` with an amplitude of `1e4` Pa, a width of `5` times de spacial step, and a sinusoïdal time evolution at `14` Hz,
-	* the second one is located at `(120, 80)` with an amplitude of `2e4` Pa, a width of `4` times the spacial step. and a time evolution specified by the `sine` function that must be defined in the file given by `file` (section *[geometry]*).
+	* the first one is located at `(50, 40)` with an amplitude of `1e4` Pa, a width of `5` m, and a sinusoïdal time evolution at `14` Hz,
+	* the second one is located at `(120, 80)` with an amplitude of `2e4` Pa, a width of `4` m, and a time evolution specified by the `sine` function that must be defined in the file given by `file` (section *[geometry]*).
 
 If `evolution` is not provided, sources are initial pressure pulses.
+
+An annular source is obtained with a radius `R` and a global order `k` of 2 (or any other
+even number). With the default value `k = 1`, `R` only changes the amplitude of the source::
+
+   [sources]
+   on = (True, )
+   origin = ((50, 40), )
+   S0 = (1e4, )
+   Bx = (5, )
+   k = (2, )
+   R = (20, )
 
 
 Note on the use of *.wav files* as sources
