@@ -49,7 +49,7 @@ from configparser import ConfigParser
 from packaging.version import parse as _parse_version
 from nsfds3.utils import files, misc
 from nsfds3.solver import sources
-from nsfds3.materials import Air
+from nsfds3.materials import Air, Water
 from nsfds3.cpgrid import Obstacle, utils as cputils
 from matplotlib.ticker import EngFormatter
 
@@ -706,6 +706,7 @@ class CfgSetup:
         overwrite                   -> self.files.overwrite = False
 
         [thermophysic]
+        medium                      -> self.tp.medium = 'air'
         norm                        -> self.tp.norm = False
         rho0                        -> self.tp.rho0 = 1.2
         t0                          -> self.tp.T0 - self.tp.Tref = 20.0
@@ -854,6 +855,7 @@ class CfgSetup:
         cfg.set('files', 'name', str(self.files.name))
         cfg.set('files', 'overwrite', str(self.files.overwrite))
 
+        cfg.set('thermophysic', 'medium', self.tp.medium)
         cfg.set('thermophysic', 'norm', str(self.tp.norm))
         cfg.set('thermophysic', 'rho0', str(self.tp._rho0))
         cfg.set('thermophysic', 't0', str(self.tp.T0 - self.tp.Tref))
@@ -1092,11 +1094,17 @@ class CfgSetup:
                           )
 
         CFG_THP = self._cfg['thermophysic']
-        self.tp = Air(rho0=CFG_THP.getfloat('rho0', 1.2),
-                      T0=CFG_THP.getfloat('T0', 20),
-                      gamma=CFG_THP.getfloat('gamma', 1.4),
-                      norm=CFG_THP.getboolean('norm', False),
-                      )
+        medium = CFG_THP.get('medium', 'air').lower()
+        if medium not in ('air', 'water'):
+            raise ValueError(f'medium: air or water expected, not {medium}')
+        if medium == 'water' and self.sol.iso:
+            raise ValueError('isothermal walls: not available in water, whose temperature is not computed')
+        fluid, rho0, gamma = (Water, 998.2, 7.15) if medium == 'water' else (Air, 1.2, 1.4)
+        self.tp = fluid(rho0=CFG_THP.getfloat('rho0', rho0),
+                        T0=CFG_THP.getfloat('T0', 20),
+                        gamma=CFG_THP.getfloat('gamma', gamma),
+                        norm=CFG_THP.getboolean('norm', False),
+                        )
 
         CFG_FIGS = self._cfg['graphics']
         self.gra = Graphics(fig=CFG_FIGS.getboolean('figures', True),

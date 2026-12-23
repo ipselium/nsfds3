@@ -21,6 +21,7 @@ This file can contain the following entries.
    overwrite = True|False            # Overwrite existing data without asking
 
    [thermophysic]
+   medium = air|water                # Fluid. See below for water
    norm = True|False                 # Normalize density by rho0 and velocities by c0
    rho0 = 1.2                        # Density of fluid (kg/m3)
    t0 = 20.0                         # Ambiant temperature (°C)
@@ -81,6 +82,30 @@ This file can contain the following entries.
    bz = True|False                    # Show PML in maps
    bc = True|False                    # Show bc profiles
    fps = 24                           # Framerate for movies
+
+About *[thermophysic]* section
+==============================
+
+Water
+^^^^^
+
+By default, the fluid is air. With `medium = water`, it is pure water, which follows the equation of Tait::
+
+   [thermophysic]
+   medium = water
+   t0 = 20
+
+The default values of `rho0` and `gamma` are then 998.2 kg/m3 and 7.15 (exponent of the equation of Tait). The celerity
+of sound (1482 m/s at 20°C), the viscosity and the attenuation of sound are those of water at the temperature `t0`,
+between 0 and 100°C.
+
+- The static pressure of the simulation is about 3000 bar, and not that of the atmosphere: it is a constant of the
+  equation of Tait. Only the acoustic pressure, which is displayed by **nsfds3**, has a meaning.
+- Because of this static pressure, rounding errors are about 0.01 Pa. Use sources of at least 100 Pa: results are
+  proportional to the amplitude as long as it remains well below 1e7 Pa.
+- Temperature is not that of water: `isothermal walls` is not available.
+- Cavitation is not described. Real water may cavitate if the acoustic pressure is below -1 bar.
+- Walls and obstacles are perfectly rigid. In water, this is far from true for most materials.
 
 About *[geometry]* section
 ==========================

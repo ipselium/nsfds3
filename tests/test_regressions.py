@@ -961,6 +961,70 @@ class ClosedGrid(unittest.TestCase):
             CurvilinearGrid((96, 40), steps=(1., 1.), origin=(0, 0), bc='PPWW', curvfunc=lambda x, y: self.ring(x, y, n=95))
 
 
+class Water(unittest.TestCase):
+    """Option `medium = water`."""
+
+    def solver(self, n, step, options, fields):
+        """Plane wave along x in a periodic domain. fields(tp, x) returns density, velocity and pressure."""
+        cfg = make_cfg(f'[thermophysic]\nmedium=water\n[geometry]\nshape=({n}, 13)\nsteps=({step}, {step})\nbc=PPPP\n'
+                       f'[solver]\nnt=1000\nshock capture=False\n{options}[sources]\non=False\n')
+        r, u, p = [f[:, None] * np.ones((n, 13)) for f in fields(cfg.tp, np.arange(n) * step)]
+        old = OldFields(r=r, ru=r * u, rv=0 * r, re=p / (cfg.tp.gamma - 1) + r * u**2 / 2)
+        return cfg, cFdtd(cfg, CartesianGrid((n, 13), steps=(step, step), bc='PPPP'), old)
+
+    def test_configuration(self):
+        """Water is written and read back. Default values are those of water, and air remains the default."""
+        cfg = make_cfg('[thermophysic]\nmedium=water\n')
+        self.assertEqual((cfg.tp.rho0, cfg.tp.gamma), (998.2, 7.15))
+        self.assertAlmostEqual(cfg.tp.c0, 1482.4, delta=0.1)
+        self.assertAlmostEqual(cfg.tp.mu, 1.002e-3, delta=1e-6)
+        self.assertAlmostEqual(cfg.tp.p0, 998.2 * cfg.tp.c0**2 / 7.15, delta=1)
+        cfg.write(cfg.path / 'copy.conf')
+        self.assertTrue(CfgSetup(cfg.path / 'copy.conf').tp == cfg.tp)
+        air = make_cfg('')
+        self.assertEqual(air.tp.medium, 'air')
+        self.assertFalse(air.tp == cfg.tp)
+
+    def test_errors(self):
+        for text in ('medium=oil\n', 'medium=water\nT0=150\n', 'medium=water\n[solver]\nisothermal walls=True\n'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                make_cfg('[thermophysic]\n' + text)
+
+    def test_tait(self):
+        """Wave of 70 MPa: the solution is that of the equation of Tait, by the method of characteristics."""
+        n, mach = 100, 0.03
+
+        def state(tp, u):
+            c = tp.c0 + (tp.gamma - 1) / 2 * u
+            r = tp.rho0 * (c / tp.c0)**(2 / (tp.gamma - 1))
+            return r, u, tp.rho0 * tp.c0**2 / tp.gamma * (r / tp.rho0)**tp.gamma, c
+
+        def velocity(tp, x):
+            return mach * tp.c0 * np.sin(2 * np.pi * x)
+
+        cfg, solver = self.solver(n, 1 / n, 'viscous fluxes=False\n', lambda tp, x: state(tp, velocity(tp, x))[:3])
+        tp, x = cfg.tp, np.arange(n) / n
+        advance(solver, cfg, 156)       # 60 % of the time needed to form a shock
+        start = x
+        for _ in range(200):
+            u = velocity(tp, start)
+            start = x - (u + state(tp, u)[3]) * 156 * cfg.dt
+        expected = state(tp, velocity(tp, start))[2] - tp.p0
+        self.assertLess(abs(acoustic_pressure(solver)[:, 5] - expected).max() / expected.max(), 1e-3)
+
+    def test_attenuation(self):
+        """Attenuation of sound in water at 20 C: 25e-15 f^2 Np/m."""
+        n, step, nt, amplitudes = 24, 1e-6, 1500, []
+        k = 2 * np.pi / (n * step)
+        for viscous in (False, True):
+            cfg, solver = self.solver(n, step, f'selective filter=False\nviscous fluxes={viscous}\n', lambda tp, x: (
+                tp.rho0 + 1e3 * np.sin(k * x) / tp.c0**2, 1e3 * np.sin(k * x) / tp.rho0 / tp.c0, tp.p0 + 1e3 * np.sin(k * x)))
+            advance(solver, cfg, nt)
+            amplitudes.append(abs(np.fft.fft(acoustic_pressure(solver)[:, 5])[1]))
+        alpha = np.log(amplitudes[0] / amplitudes[1]) / (nt * cfg.dt * cfg.tp.c0)
+        self.assertAlmostEqual(alpha / (k * cfg.tp.c0 / 2 / np.pi)**2 * 1e15, 25, delta=1)
+
+
 class ClassicalFlows(unittest.TestCase):
     """Examples of docs/source/examples/flows."""
 

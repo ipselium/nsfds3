@@ -23,5 +23,6 @@
 """
 
 from nsfds3.materials.gas import Air
+from nsfds3.materials.liquid import Water
 
-__all__ = ['Air']
+__all__ = ['Air', 'Water']

@@ -49,6 +49,7 @@ class Air:
     :math:`c_0 t`, and temperature remains in K.
     """
 
+    medium = 'air'
     Tref = constants.zero_Celsius  # Temperature 0°C [K]
     Rgp = constants.R              # Molar gas constant
     Ssu = 110.4                    # Sutherland constant
@@ -149,6 +150,8 @@ class Air:
 
     def __eq__(self, other):
         """Report whether self and other are the same."""
+        if self.medium != getattr(other, 'medium', None):
+            return False
         return misc.are_equals(self, other, attrs=['_rho0', 'T0', 'gamma', 'norm'])
 
     def __str__(self):

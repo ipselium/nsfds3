@@ -9,6 +9,7 @@ Changes
 ~~~~~~~
 - New option selective filter low-dissipation: alternative coefficients at the first point off the
   boundaries, more accurate in viscous boundary layers. The default filter does not change.
+- New option medium = water: propagation in water, with the equation of Tait.
 - New option obstacles: obstacles can be described in the configuration file, without python file.
 - GridError gives the kind and the location of the problem.
 
