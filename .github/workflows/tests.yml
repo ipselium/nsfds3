@@ -1,7 +1,11 @@
 name: tests
 
+# Only once per change: neither on working branches, nor on tags (same commit as main), nor for the documentation.
+# Run it by hand to test a branch, or macOS: gh workflow run tests.yml --ref <branch>
 on:
   push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.rst', 'CITATION.cff']
   pull_request:
   workflow_dispatch:
 
@@ -14,10 +18,11 @@ concurrency:
 
 jobs:
   tests:
+    # GitHub can take a very long time to provide a macOS machine: manual runs only
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
         python: ['3.11', '3.13']
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
