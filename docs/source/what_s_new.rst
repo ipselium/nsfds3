@@ -2,8 +2,8 @@
 What's new?
 ===========
 
-Version 1.2.1 (not released yet)
-================================
+Version 1.2.1
+=============
 
 **nsfds3** 1.2.1 requires **libfds** >= 1.2.1.
 

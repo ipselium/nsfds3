@@ -2,6 +2,28 @@ Changelog
 =========
 
 
+1.2.1 (2026-12-23)
+------------------
+
+Changes
+~~~~~~~
+- libfds >= 1.2.1 is required.
+- Walls are adiabatic with viscous fluxes. New option isothermal walls (temperature t0).
+- The level of the sources with a time evolution no longer depends on the time step.
+- Curvilinear grids can be closed on themselves along a periodic axis.
+- Warning if the grid is too coarse to describe the viscous boundary layers.
+- Geometries and curvilinear transformations that can't be computed are now errors.
+- Examples: twelve classical flows of fluid mechanics, with their movies.
+
+Fix
+~~~
+- Location of the sources with a time evolution in 3d, and their amplitude on curvilinear grids (libfds).
+- Vorticity on curvilinear grids (libfds).
+- Direction and profile of the wall sources on curvilinear grids (libfds).
+- Slip along flush obstacles (libfds).
+- Points not computed near thin obstacles against a boundary.
+
+
 1.2.0 (2026-12-23)
 ------------------
 
