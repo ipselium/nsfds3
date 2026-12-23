@@ -105,18 +105,31 @@ class CustomInitialConditions:
         """
         pass
 
+    def _get_older_run(self):
+        """Return cfg and msh of the previous run."""
+        cfg, msh = get_objects(self.cfg.files.directory, self.cfg.files.name)
+        # cfg file is not up to date if the previous run has been interrupted (disk full, killed...)
+        with Hdf5Wrapper(self.cfg.files.data_path) as data:
+            cfg.sol.itmax = int(data.get_attr('itmax'))
+        return cfg, msh
+
     def check_older_run(self):
         """Report whether there is an older run or not."""
         if self.cfg.files.data_path.is_file():
-            cfg, _ = get_objects(self.cfg.files.directory, self.cfg.files.name)
-            if cfg == self.cfg and cfg.sol.itmax !=0:
+            cfg, msh = self._get_older_run()
+            if cfg == self.cfg and cfg.sol.itmax != 0:
+                # A curvilinear transformation can change without changing the configuration
+                if not all(numpy.array_equal(old, new) for old, new in zip(msh.paxis, self.msh.paxis)):
+                    if not self.cfg.quiet:
+                        print('[bold bright_magenta]Grid has changed since the previous run, which cannot be resumed.')
+                    return False
                 if not self.cfg.quiet and (self.cfg.sol.resume or cfg.sol.itmax < cfg.sol.nt):
                     print(f'[bold bright_magenta]Previous run found for {cfg.cfgfile.stem} until iteration {cfg.sol.itmax}/{cfg.sol.nt}.')
                 return True
         return False
 
     def _prompt_for_resume(self):
-        cfg, _ = get_objects(self.cfg.files.directory, self.cfg.files.name)
+        cfg, _ = self._get_older_run()
         if cfg.sol.itmax < self.cfg.sol.nt:
             if not self.cfg.sol.resume:
                 resume = Confirm.ask(f'[bold bright_magenta][blink]Continue last simulation[/] (if not simulation will start from scratch) ? ')

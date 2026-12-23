@@ -36,6 +36,17 @@ import numpy as _np
 from nsfds3.utils.data import Hdf5Wrapper as _Hdf5Wrapper
 
 
+_EXTENSIONS = ('.hdf5', '.h5', '.cfg', '.msh', '.conf')
+
+
+def set_extension(path, ext):
+    """Return path with the extension ext. A dot in the name is not taken for an extension ('run_0.5' -> 'run_0.5.hdf5')."""
+    path = pathlib.Path(path)
+    if path.suffix.lower() in _EXTENSIONS:
+        return path.with_suffix(ext)
+    return path.with_name(path.name + ext)
+
+
 def get_objects(path, fname):
     """Get cfg and msh objects from pickles.
 
@@ -65,10 +76,10 @@ def get_objects(path, fname):
     path = pathlib.Path(path)
     fname = pathlib.Path(fname)
 
-    with open(path / fname.with_suffix('.cfg'), 'rb') as f:
+    with open(path / set_extension(fname, '.cfg'), 'rb') as f:
         cfg = pickle.load(f, encoding='bytes')
 
-    with open(path / fname.with_suffix('.msh'), 'rb') as f:
+    with open(path / set_extension(fname, '.msh'), 'rb') as f:
         msh = pickle.load(f, encoding='bytes')
 
     return cfg, msh
@@ -192,7 +203,7 @@ def probes_to_wavfile(datafile, dtype=_np.int16, path=None):
 
     if list(probe_values):
 
-        filename = os.path.basename(datafile).split('.')[0]
+        filename = pathlib.Path(datafile).stem
 
         for i, p in enumerate(probe_values):
             name = f'{path}/{filename}_probe_{i}.wav'

@@ -27,6 +27,7 @@ The `fdtd` module provides the `FDTD` (Finite Difference Time Domain) class that
 setup and run the simulation.
 """
 
+import re
 import sys
 import pickle
 import h5py
@@ -187,26 +188,22 @@ class FDTD:
                 print(Panel(msg.format(misc.secs_to_dhms(_pc() - ti),
                                        self.csolver.residual(),
                                        self.cfg.dt * self.cfg.sol.it)))
-        except OSError:
-            # Raised if no space left on hard drive
-            # del last iteration
-            if self.cfg.sol.save:
-                del self.sfile[f'r_it{self.cfg.sol.it - self.cfg.sol.ns}']
-                del self.sfile[f'ru_it{self.cfg.sol.it - self.cfg.sol.ns}']
-                del self.sfile[f'rv_it{self.cfg.sol.it - self.cfg.sol.ns}']
-                del self.sfile[f're_it{self.cfg.sol.it - self.cfg.sol.ns}']
-                if self.msh.ndim == 3:
-                    del self.sfile[f'rw_it{self.cfg.sol.it - self.cfg.sol.ns}']
-            if self.cfg.sol.save_p and not self.cfg.sol.save:
-                for i in range(1, 6):
-                    del self.sfile[f'p_it{self.cfg.sol.it - i * self.cfg.sol.ns}']
+        except OSError as err:
+            # Raised if no space left on hard drive : previous saves are kept
+            print(f'[bold bright_magenta]Unable to save iteration {self.cfg.sol.it} : {err}\n'
+                  'Results of the previous iterations are kept.')
+            raise
 
         finally:
             # Save at least the last fields in case of resume
-            if not self.cfg.sol.save:
-                self._save_last_fields()
-            self.save_objects()
-            self.sfile.close()
+            try:
+                if not self.cfg.sol.save:
+                    self._save_last_fields()
+            finally:
+                try:
+                    self.save_objects()
+                finally:
+                    self.sfile.close()
 
     @misc.timer
     def _eulerian_fluxes(self):
@@ -242,10 +239,28 @@ class FDTD:
 
     @misc.timer
     def _save(self, force=False):
-        """Save data."""
+        """Save data. If it fails, nothing remains of the current iteration in the file."""
+        try:
+            self._save_iteration()
+        except OSError:
+            self._delete_iterations(self.cfg.sol.it)
+            raise
 
-        self.cfg.sol.itmax = self.cfg.sol.it
+    def _delete_iterations(self, first):
+        """Delete datasets from iteration first."""
+        for name in list(self.sfile):
+            it = re.search(r'_it(\d+)$', name)
+            if it and int(it[1]) >= first:
+                del self.sfile[name]
+
+    def _set_itmax(self):
+        """Set the iteration from which simulation can be resumed."""
+        self.sfile.flush()
         self.sfile.attrs['itmax'] = self.cfg.sol.it
+        self.cfg.sol.itmax = self.cfg.sol.it
+
+    def _save_iteration(self):
+        """Save fields, pressure and probes at the current iteration."""
 
         # Save fields
         if self.cfg.sol.save:
@@ -264,19 +279,26 @@ class FDTD:
         if self.cfg.prb and self.cfg.sol.it >= self.cfg.sol.ns:
             self.sfile['probe_values'][:, self.cfg.sol.it - self.cfg.sol.ns:self.cfg.sol.it] = self.probes
 
+        # Without the fields, simulation cannot be resumed from this iteration
+        if self.cfg.sol.save or self.cfg.sol.it == 0:
+            self._set_itmax()
+
     def _save_last_fields(self):
         """Save fields and probes at the current iteration, from which simulation can be resumed."""
         it, ns = self.cfg.sol.it, self.cfg.sol.ns
 
         if f'r_it{it}' not in self.sfile:
-            self._save_main_fields()
+            try:
+                self._save_main_fields()
+            except OSError:
+                self._delete_iterations(it)
+                raise
 
         # Probe values that have not been unloaded yet
         if self.cfg.prb and it % ns:
             self.sfile['probe_values'][:, it - it % ns:it] = self.probes[:, :it % ns]
 
-        self.cfg.sol.itmax = it
-        self.sfile.attrs['itmax'] = it
+        self._set_itmax()
 
     def _save_main_fields(self):
         self.sfile.create_dataset(f'r_it{self.cfg.sol.it}', data=self.csolver.r)
@@ -289,11 +311,16 @@ class FDTD:
     def save_objects(self):
         """Save cfg and msh objects."""
 
-        with open(self.cfg.files.data_path.with_suffix('.cfg'), 'wb') as pkl:
-            pickle.dump(self.cfg, pkl, protocol=pickle.HIGHEST_PROTOCOL)
-
-        with open(self.cfg.files.data_path.with_suffix('.msh'), 'wb') as pkl:
-            pickle.dump(self.msh, pkl, protocol=pickle.HIGHEST_PROTOCOL)
+        for obj, ext in ((self.cfg, '.cfg'), (self.msh, '.msh')):
+            path = self.cfg.files.data_path.with_suffix(ext)
+            tmp = path.with_suffix(ext + '.tmp')
+            # Previous file is only replaced by a complete one
+            try:
+                with open(tmp, 'wb') as pkl:
+                    pickle.dump(obj, pkl, protocol=pickle.HIGHEST_PROTOCOL)
+                tmp.replace(path)
+            finally:
+                tmp.unlink(missing_ok=True)
 
     def _init_save(self):
         """Init save file."""
@@ -313,6 +340,8 @@ class FDTD:
             self.sfile.attrs['nt'] = self.cfg.sol.nt
             self.cfg.sol.it = int(self.sfile.attrs['itmax'])
             self.cfg.sol.itmax = self.cfg.sol.it
+            # Results saved after the last fields are computed again
+            self._delete_iterations(self.cfg.sol.it + 1)
             probes = numpy.zeros((len(self.cfg.prb), self.cfg.sol.nt))
             probes[:, :self.cfg.sol.it] = self.sfile['probe_values'][:, :self.cfg.sol.it]
             del self.sfile['probe_values']

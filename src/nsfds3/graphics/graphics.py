@@ -28,7 +28,6 @@ Some helper classes and functions to represent meshes graphically.
     * `PlyViewer` : Mesh/ComputationDomain viewer using Plotly.
 """
 
-import os
 import sys
 import pathlib
 import time
@@ -601,7 +600,7 @@ class MPLViewer(MeshViewer):
 
     def _init_movie(self, view):
 
-        title = os.path.basename(self.cfg.files.name).split('.')[0]
+        title = self.cfg.files.name.stem
         views = {'p': r'$p_a$ [Pa]',
                  'e': r'$e$ [kg.m$^2$.s$^{-2}$]',
                  'rho': r'$\rho$ [kg.m$^3$]',

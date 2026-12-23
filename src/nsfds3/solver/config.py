@@ -84,7 +84,7 @@ class Files:
     def name(self, value):
         if not isinstance(value, (str, pathlib.Path)):
             raise ValueError('files.name: str or pathlib.Path expected')
-        self._name = pathlib.Path(value).with_suffix('.hdf5')
+        self._name = files.set_extension(value, '.hdf5')
 
     @property
     def directory(self):
@@ -856,7 +856,7 @@ class CfgSetup:
         cfg.set('graphics', 'bc', str(self.gra.bc))
         cfg.set('graphics', 'fps', str(self.gra.fps))
 
-        fname = pathlib.Path(fname).with_suffix('.conf')
+        fname = files.set_extension(fname, '.conf')
         if fname.parent:
             path = fname
         else:
@@ -954,7 +954,7 @@ class CfgSetup:
         CFG_FILES = self._cfg['files']
         self.files = Files(path=self.path,
                            directory=self.path / pathlib.Path(CFG_FILES.get('directory', 'data/')),
-                           name=pathlib.Path(CFG_FILES.get('name', self.cfgfile.stem)).with_suffix('.hdf5'),
+                           name=files.set_extension(CFG_FILES.get('name', self.cfgfile.stem), '.hdf5'),
                            overwrite=CFG_FILES.getboolean('overwrite', False),
                            verbose=self.verbose)
 

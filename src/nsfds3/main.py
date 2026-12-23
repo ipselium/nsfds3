@@ -36,6 +36,7 @@ from rich import print
 from nsfds3.cpgrid import build_mesh
 from nsfds3.solver import CfgSetup, FDTD
 from nsfds3.utils import get_objects, headers, probes_to_wavfile
+from nsfds3.utils.files import set_extension
 from nsfds3.graphics import MPLViewer
 
 
@@ -190,7 +191,7 @@ def has_last_cfgfile():
 
 def parse_datapath(datapath):
     """Return absolute path to hdf5 file."""
-    return pathlib.Path(datapath).expanduser().absolute().with_suffix('.hdf5')
+    return set_extension(pathlib.Path(datapath).expanduser().absolute(), '.hdf5')
 
 
 def has_cfg_backup(datapath):

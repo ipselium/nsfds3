@@ -68,4 +68,4 @@ jobs:
       - name: Run tests
         if: env.HAS_KEY == 'true'
         working-directory: nsfds3
-        run: python -m unittest -v tests/test_regressions.py
+        run: python -m unittest -v tests/test_regressions.py tests/test_curvi.py

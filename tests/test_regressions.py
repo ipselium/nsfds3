@@ -6,7 +6,10 @@ Non-regression tests of the solver. Run them with::
     python -m unittest tests/test_regressions.py
 """
 
+import contextlib
 import ctypes
+import importlib
+import io
 import itertools
 import os
 import pathlib
@@ -374,6 +377,171 @@ class Resume(unittest.TestCase):
 
     def test_resume_with_wall_source(self):
         self.check(True, 20, 20, options='name=single_source\n')
+
+
+class SeveralSolvers(unittest.TestCase):
+    """Solvers living in the same process must not interact."""
+
+    def solver(self, ndim, index):
+        """Cartesian (index 0) or curvilinear (index 1) solver."""
+        shape, bc = ((64, 48), 'WWWW') if ndim == 2 else ((28, 26, 24), 'WWWWWW')
+        kwargs = dict(shape=shape, steps=(1., ) * ndim, bc=bc)
+
+        def transform(*axes):
+            bump = np.prod([np.sin(np.pi * n / (size - 1)) for n, size in zip(axes, shape)], axis=0)
+            return (axes[0].copy(), axes[1] + 1.5 * bump, *[a.copy() for a in axes[2:]])
+
+        r2 = sum((n - size // 3)**2 for n, size in zip(np.indices(shape), shape))
+        cls, options = ((CartesianGrid, {}), (CurvilinearGrid, dict(curvfunc=transform)))[index]
+        cfg = simple_cfg(shape, bc)
+        return cFdtd(cfg, cls(**kwargs, **options), ics=Fields(p=100 * np.exp(-r2 / 16))), cfg
+
+    def test_cartesian_and_curvilinear(self):
+        for ndim in (2, 3):
+            alone = []
+            for index in range(2):
+                solver, cfg = self.solver(ndim, index)
+                advance(solver, cfg, 10)
+                alone.append(acoustic_pressure(solver))
+
+            for order in ((0, 1), (1, 0)):
+                together = {index: self.solver(ndim, index) for index in order}
+                for index, (solver, cfg) in together.items():
+                    with self.subTest(ndim=ndim, order=order, index=index):
+                        advance(solver, cfg, 10)
+                        np.testing.assert_allclose(acoustic_pressure(solver), alone[index], atol=1e-8)
+
+
+class GridBackup(unittest.TestCase):
+    """The grid of a previous run is only used if it is still the right one."""
+
+    conf = ('[geometry]\nfile=transform_backup.py\ncurvname=transform\nshape=(64, 48)\nsteps=(1., 1.)\nbc={bc}\n'
+            '[files]\noverwrite=True\n[solver]\nnt=10\nns=10\n{solver}')
+
+    def make(self, directory, amplitude, bc='WWWW', solver=''):
+        (pathlib.Path(directory) / 'transform_backup.py').write_text(
+            'import numpy as np\n\ndef transform(x, y):\n'
+            f'    return x.copy(), y + {amplitude} * np.sin(np.pi * x / 63)**2 * np.sin(np.pi * y / 47)\n')
+        sys.modules.pop('transform_backup', None)
+        sys.path[:] = [path for path in sys.path if path != str(directory)]
+        sys.path.insert(0, str(directory))
+        self.addCleanup(lambda: str(directory) in sys.path and sys.path.remove(str(directory)))
+        importlib.invalidate_caches()
+        with mock.patch.object(sys, 'dont_write_bytecode', True):
+            return make_cfg(self.conf.format(bc=bc, solver=solver), directory)
+
+    def displacement(self, msh):
+        return abs(msh.yp - msh.y[None, :]).max()
+
+    def test_transformation_changed(self):
+        directory = tempfile.mkdtemp(dir=_HOME.name)
+        cfg = self.make(directory, 1)
+        msh = build_mesh(cfg)
+        FDTD(cfg, msh, quiet=True).run()
+
+        with mock.patch.object(CurvilinearGrid, 'from_cfg', side_effect=AssertionError('grid generated again')):
+            self.assertAlmostEqual(self.displacement(build_mesh(self.make(directory, 1))), self.displacement(msh))
+
+        cfg = self.make(directory, 3, solver='resume=True\n')
+        new = build_mesh(cfg)
+        self.assertAlmostEqual(self.displacement(new), 3 * self.displacement(msh))
+        # Fields computed on another grid cannot be resumed
+        self.assertFalse(CustomInitialConditions(cfg, new).has_old_fields)
+
+    def test_wrong_periodic_metrics(self):
+        directory = tempfile.mkdtemp(dir=_HOME.name)
+        cfg = self.make(directory, 1, bc='PPWW')
+        msh = build_mesh(cfg)
+        del msh.periodic_metrics        # as in version 1.1.0
+        FDTD(cfg, msh, quiet=True).run()
+        self.assertTrue(build_mesh(self.make(directory, 1, bc='PPWW')).periodic_metrics)
+
+
+class DiskFull(unittest.TestCase):
+
+    def cfg(self, directory, save):
+        return make_cfg('[geometry]\nshape=(64, 48)\nsteps=(1., 1.)\nbc=WWWW\n'
+                        f'[solver]\nnt=40\nns=10\nresume=True\nsave fields={save}\n[files]\noverwrite=True\n'
+                        '[sources]\norigin=(20, 20)\nS0=100\nBx=4\nBy=4\n[probes]\nlocations=((40, 30), )\n', directory)
+
+    def run_until_full(self, cfg, *datasets, fdtd=None):
+        """Raise OSError when one of the datasets is saved."""
+        import h5py
+        create = h5py.Group.create_dataset
+
+        def create_dataset(group, name, *args, **kwargs):
+            if name in datasets:
+                raise OSError(28, 'No space left on device')
+            return create(group, name, *args, **kwargs)
+
+        fdtd = fdtd or FDTD(cfg, build_mesh(cfg), quiet=True)
+        with mock.patch.object(h5py.Group, 'create_dataset', create_dataset):
+            with self.assertRaises(OSError), contextlib.redirect_stdout(io.StringIO()):
+                fdtd.run()
+
+    def test_configuration_not_updated(self):
+        """Files other than the data file may not be updated if the disk is full."""
+        directory = tempfile.mkdtemp(dir=_HOME.name)
+        cfg = self.cfg(directory, True)
+        fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
+        with mock.patch('nsfds3.solver.fdtd.pickle.dump', side_effect=OSError(28, 'No space left on device')):
+            self.run_until_full(cfg, 'ru_it30', fdtd=fdtd)
+        self.assertEqual(self.finish(directory, True)[0], 20)
+
+    def names(self, cfg):
+        with Hdf5Wrapper(cfg.files.data_path) as data:
+            return set(data.data)
+
+    def finish(self, directory, save):
+        cfg = self.cfg(directory, save)
+        fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
+        start = cfg.sol.it
+        fdtd.run()
+        return start, acoustic_pressure(fdtd.csolver), self.names(cfg)
+
+    def test_previous_saves_are_kept(self):
+        for save in (True, False):
+            with self.subTest(save=save):
+                directory, reference = (tempfile.mkdtemp(dir=_HOME.name) for _ in range(2))
+                cfg = self.cfg(directory, save)
+                self.run_until_full(cfg, 'ru_it30' if save else 'p_it30')
+                names = self.names(cfg)
+                for it in (0, 10, 20):
+                    self.assertIn(f'p_it{it}', names)
+                    self.assertEqual(f're_it{it}' in names, save)
+                self.assertFalse([name for name in names if name.endswith('_it30') and name.startswith('p')])
+                self.assertFalse(list(pathlib.Path(directory).rglob('*.tmp')))
+
+                start, p, names = self.finish(directory, save)
+                _, ref, ref_names = self.finish(reference, save)
+                self.assertEqual(start, 20 if save else 30)
+                np.testing.assert_allclose(p, ref, atol=1e-6)
+                self.assertLessEqual(ref_names, names | {'p_it30'})
+
+
+class FileNames(unittest.TestCase):
+
+    def test_dots(self):
+        directory = tempfile.mkdtemp(dir=_HOME.name)
+        for name in ('run_0.5', 'run_0.6'):
+            cfg = make_cfg('', directory, f'{name}.conf')
+            self.assertEqual(cfg.files.data_path.name, f'{name}.hdf5')
+            self.assertEqual(make_cfg(f'[files]\nname={name}\n', directory).files.data_path.name, f'{name}.hdf5')
+            self.assertEqual(main.parse_datapath(f'{directory}/{name}').name, f'{name}.hdf5')
+            cfg.files.name = f'{name}.hdf5'
+            self.assertEqual(cfg.files.data_path.name, f'{name}.hdf5')
+        for name in ('run', 'run.hdf5'):
+            self.assertEqual(make_cfg(f'[files]\nname={name}\n', directory).files.data_path.name, 'run.hdf5')
+
+    def test_backup(self):
+        directory = tempfile.mkdtemp(dir=_HOME.name)
+        cfgs = [make_cfg('[geometry]\nshape=(32, 32)\nsteps=(1., 1.)\nbc=WWWW\n[solver]\nnt=2\nns=1\n'
+                         f'[files]\nname=run_0.{n}\n', directory) for n in (5, 6)]
+        for cfg in cfgs:
+            FDTD(cfg, build_mesh(cfg), quiet=True).run()
+            self.assertTrue(cfg.has_grid_backup)
+            self.assertTrue(main.has_cfg_backup(cfg.files.data_path))
+        self.assertEqual(len(list(cfgs[0].files.directory.glob('*.hdf5'))), 2)
 
 
 class Sources(unittest.TestCase):

@@ -47,15 +47,34 @@ def _restore_wall_sources(msh, obstacles):
                 f_old.set_source(f_new.source_function, f_new.source_profile, f_new.source_alpha)
 
 
+def _is_up_to_date(msh, curvfunc):
+    """Report whether a mesh loaded from a file still corresponds to the curvilinear transformation.
+
+    The configuration only refers to the transformation by its name: its code may have changed."""
+    if curvfunc is None:
+        return True
+
+    # Meshes made by nsfds3 <= 1.1.0 have wrong metrics at periodic boundaries
+    if 'P' in msh.bc and not getattr(msh, 'periodic_metrics', False):
+        return False
+
+    axes = (msh.x, msh.y) if msh.ndim == 2 else (msh.x, msh.y, msh.z)
+    coords = curvfunc(*np.meshgrid(*axes, indexing='ij'))
+    return all(np.array_equal(new, old) for new, old in zip(coords, msh.paxis))
+
+
 def build_mesh(cfg):
     """Return Grid from :py:class:`nsfds3.solver.CfgSetup` configuration."""
     if not cfg.geo.force:
         if cfg.has_grid_backup:
             msh = cfg.get_grid_backup()
-            _restore_wall_sources(msh, cfg.geo.obstacles)
+            if _is_up_to_date(msh, getattr(cfg.geo, 'curvfunc', None)):
+                _restore_wall_sources(msh, cfg.geo.obstacles)
+                if not cfg.quiet:
+                    print(f'Got [bold bright_cyan]existing {type(msh).__name__}[/] for this configuration. Skip grid generation...')
+                return msh
             if not cfg.quiet:
-                print(f'Got [bold bright_cyan]existing {type(msh).__name__}[/] for this configuration. Skip grid generation...')
-            return msh
+                print('[bold bright_magenta]Curvilinear transformation or metrics have changed. Grid is generated again...')
 
     if getattr(cfg.geo, 'curvfunc', None):
         return CurvilinearGrid.from_cfg(cfg)
@@ -326,6 +345,25 @@ class CurvilinearGrid(CartesianGrid):
     def _curvfunc(*args):
         return tuple([v.copy() for v in args])
 
+    @property
+    def _periodic_pad(self):
+        """Number of points to add on each side of the axes to derive periodically."""
+        return [(self.stencil // 2, ) * 2 if self.bc[2*i] == 'P' else (0, 0) for i in range(self.ndim)]
+
+    def _curvilinear_trans(self, func, pcoords, ncoords):
+        """Return Jacobian and metrics. Periodic axes are extended to use the same scheme as the solver."""
+        if 'P' not in self.bc:
+            return [np.array(v) for v in func(*pcoords, *ncoords)]
+
+        pad = self._periodic_pad
+        axes = [np.concatenate([ax[0] - d * np.arange(n, 0, -1), ax, ax[-1] + d * np.arange(1, n + 1)])
+                for ax, d, (n, _) in zip((self.x, self.y, getattr(self, 'z', None)), self.steps, pad)]
+        ncoords_ext = np.meshgrid(*axes, indexing='ij')
+        # Only the displacement of the points is periodic
+        pcoords_ext = [ne + np.pad(p - n, pad, mode='wrap') for ne, p, n in zip(ncoords_ext, pcoords, ncoords)]
+        inner = tuple(slice(n, n + size) for (n, _), size in zip(pad, self.shape))
+        return [np.array(v)[inner].copy() for v in func(*pcoords_ext, *ncoords_ext)]
+
     def make_grid(self):
         """Make curvilinear grid.
 
@@ -337,19 +375,18 @@ class CurvilinearGrid(CartesianGrid):
         """
 
         super().make_grid()
+        self.periodic_metrics = True
 
         # Pysical coordinates & Jacobian
         if self.ndim == 3:
             x, y, z = np.meshgrid(self.x, self.y, self.z, indexing='ij')
             self.xp, self.yp, self.zp = self.curvfunc(x, y, z)
-            J = curvilinear3d_trans(self.xp, self.yp, self.zp, x, y, z)
-            J = [np.array(v) for v in J]
+            J = self._curvilinear_trans(curvilinear3d_trans, (self.xp, self.yp, self.zp), (x, y, z))
             self.J, self.dx_du, self.dx_dv, self.dx_dw, self.dy_du, self.dy_dv, self.dy_dw, self.dz_du, self.dz_dv, self.dz_dw = J
         else:
             x, y = np.meshgrid(self.x, self.y, indexing='ij')
             self.xp, self.yp = self.curvfunc(x, y)
-            J = curvilinear2d_trans(self.xp, self.yp, x, y)
-            J = [np.array(v) for v in J]
+            J = self._curvilinear_trans(curvilinear2d_trans, (self.xp, self.yp), (x, y))
             self.J, self.dx_du, self.dx_dv, self.dy_du, self.dy_dv = J
 
     def check_metrics(self, rtol=1e-8):
@@ -359,15 +396,16 @@ class CurvilinearGrid(CartesianGrid):
         s = tuple(slice(self.bz_n if self.bc[2*i] == 'A' else 0,
                         -self.bz_n if self.bc[2*i+1] == 'A' else None) for i in range(self.ndim))
 
+        names = ['J', 'dx_du', 'dx_dv', 'dy_du', 'dy_dv']
+        func = curvilinear2d_metrics
         if self.ndim == 3:
-            invariants = curvilinear3d_metrics(self.J[s].copy(), 
-                                               self.dx_du[s].copy(), self.dx_dv[s].copy(), self.dx_dw[s].copy(),
-                                               self.dy_du[s].copy(), self.dy_dv[s].copy(), self.dy_dw[s].copy(),
-                                               self.dz_du[s].copy(), self.dz_dv[s].copy(), self.dz_dw[s].copy())
-        else:
-            invariants = curvilinear2d_metrics(self.J[s].copy(),
-                                               self.dx_du[s].copy(), self.dx_dv[s].copy(),
-                                               self.dy_du[s].copy(), self.dy_dv[s].copy())
+            names = ['J', 'dx_du', 'dx_dv', 'dx_dw', 'dy_du', 'dy_dv', 'dy_dw', 'dz_du', 'dz_dv', 'dz_dw']
+            func = curvilinear3d_metrics
+
+        pad = self._periodic_pad
+        inner = tuple(slice(n, -n if n else None) for n, _ in pad)
+        invariants = func(*[np.pad(getattr(self, name)[s], pad, mode='wrap').copy() for name in names])
+        invariants = [np.asarray(inv)[inner] for inv in invariants]
 
         self.invariants = [np.max(np.abs(inv[self.buffer.sn])) for inv in invariants]
         self.invariants_error = [inv * 100 / dn for inv, dn in zip(self.invariants, self.steps)]
