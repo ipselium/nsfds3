@@ -798,7 +798,7 @@ class CfgSetup:
         cfg.set('files', 'overwrite', str(self.files.overwrite))
 
         cfg.set('thermophysic', 'norm', str(self.tp.norm))
-        cfg.set('thermophysic', 'rho0', str(self.tp.rho0))
+        cfg.set('thermophysic', 'rho0', str(self.tp._rho0))
         cfg.set('thermophysic', 't0', str(self.tp.T0 - self.tp.Tref))
         cfg.set('thermophysic', 'gamma', str(self.tp.gamma))
 
@@ -829,7 +829,8 @@ class CfgSetup:
         cfg.set('sources', 'kz', str(self.src.kz))
         cfg.set('sources', 'k', str(self.src.k))
         cfg.set('sources', 'R', str(self.src.Rx))
-        cfg.set('sources', 'evolution', str(self.src.evolution))
+        evolution = tuple(e.__name__ if callable(e) else e for e in self.src.evolution)
+        cfg.set('sources', 'evolution', str(evolution))
 
         cfg.set('probes', 'variables', str(self.prb.vars))
         cfg.set('probes', 'locations', str(self.prb._locs))
@@ -840,6 +841,7 @@ class CfgSetup:
         cfg.set('solver', 'ns', str(self.sol.ns))
         cfg.set('solver', 'cfl', str(self.sol.cfl))
         cfg.set('solver', 'save fields', str(self.sol.save))
+        cfg.set('solver', 'save pressure', str(self.sol.save_p))
         cfg.set('solver', 'viscous fluxes', str(self.sol.vsc))
         cfg.set('solver', 'vorticity', str(self.sol.vrt))
         cfg.set('solver', 'shock capture', str(self.sol.cpt))
@@ -968,7 +970,7 @@ class CfgSetup:
                             kwargs=CFG_GEO.getlit('kwargs', None),
                             curvname=CFG_GEO.getlit('curvname', None),
                             bz_n=CFG_GEO.getint('bz grid points', 20),
-                            bz_filter_order=CFG_GEO.getfloat('bz filter ordrer', 3.),
+                            bz_filter_order=CFG_GEO.getfloat('bz filter order', 3.),
                             bz_stretch_factor=CFG_GEO.getfloat('bz stretch factor', 2.),
                             bz_stretch_order=CFG_GEO.getfloat('bz stretch order', 3.),
                             stencil=self.stencil,

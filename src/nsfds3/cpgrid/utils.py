@@ -45,7 +45,8 @@ def get_func(file, name):
 
     file = pathlib.Path(file)
     if os.path.isfile(file.with_suffix('.py')):
-        sys.path.append(file.parent)
+        if str(file.parent) not in sys.path:
+            sys.path.append(str(file.parent))
         custom = __import__(file.stem)
     else:
         custom = _tc

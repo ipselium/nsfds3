@@ -305,7 +305,7 @@ class Source:
     @property
     def Bz(self):
         """Read-only z-width of the source."""
-        return self._By
+        return self._Bz
 
     @property
     def kx(self):

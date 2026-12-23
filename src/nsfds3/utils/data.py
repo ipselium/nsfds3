@@ -109,9 +109,9 @@ def get_pressure(r=None, ru=None, rv=None, rw=None, re=None, gamma=1.4):
     p = _np.empty_like(r)
 
     if p.ndim == 3 and rw is not None:
-        fields.p_update3d(p, r, ru, rv, rw, re, gamma)
+        cfdtd.p_update3d(p, r, ru, rv, rw, re, gamma)
     elif p.ndim == 2:
-        fields.p_update2d(p, r, ru, rv, re, gamma)
+        cfdtd.p_update2d(p, r, ru, rv, re, gamma)
     else:
         raise ValueError('Variable must be 2 or 3d')
 

@@ -429,7 +429,9 @@ class Face(Box):
                 t = np.linspace(0, nt * dt, nt + 1)
 
             where nt is the number of time iterations and dt the timestep. set_source must return a
-            1d ndarray containing nt + 1 points that describe the time evolution of the wall source.
+            1d ndarray containing nt + 1 points that describe the time evolution of the wall source,
+            i.e. the acoustic pressure [Pa] imposed on the face. The velocity is deduced from the local
+            impedance, and follows the outward normal of the face.
         profile : str, 'tukey' by default.
             Spacial profile. must be "sine" or "tukey".
         """

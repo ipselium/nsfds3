@@ -10,24 +10,27 @@ This file can contain the following entries.
 
 ::
 
-   [configuration]
+   [general]
    version = 0.1.0
-   data dir = results/               # path to data file
-   data file = tmp                   # data filename
-   timings = True|False              # Display timing detail
    quiet = True|False                # Quiet mode
-   cpu = 1                           # Number of cpu used by the solver
+
+   [files]
+   directory = data/                 # Path to data file (relative to the configuration file)
+   name = tmp                        # Data filename
+   overwrite = True|False            # Overwrite existing data without asking
 
    [thermophysic]
-   norm = True|False                 # Normalize thermophysical values.
+   norm = True|False                 # Normalize density by rho0 and velocities by c0
    rho0 = 1.2                        # Density of fluid (kg/m3)
    t0 = 20.0                         # Ambiant temperature (°C)
    gamma = 1.4                       # Heat capacity ratio
 
    [geometry]
    free = True|False                 # Free memory (ComputationDomain intermediate vars)
-   geofile = None|path               # Path to .py file (for geoname/curvname and other functions)
-   geoname = None|func_name          # Function name for geometry
+   file = None|path                  # Path to .py file (for name/curvname and other functions)
+   name = None|func_name             # Function name for geometry
+   kwargs = None|{}                  # Keyword arguments of the geometry function
+   force = True|False                # Force grid building
    curvname = None|func_name         # Function name for curvilinear coordinates
    bc = AWPP                         # Boundary conditions. Must be a mix of AWP
    shape = (100, 80)                 # Grid points. Can be 2 or 3 elements tuple
@@ -40,26 +43,27 @@ This file can contain the following entries.
    bz stretch factor = 2             # Factor of the grid stretching in the BZ
 
    [probes]
-   vars = ()                         # field to get value from.
-   locs = ()                         # Probe locations. Must be tuple of tuples
+   variables = ()                    # field to get value from.
+   locations = ()                       # Probe locations. Must be tuple of tuples
 
    [sources]
-   on = True|False                   # Whether or not to setup sources
-   origins = (),                     # Origins of the sources (tuple of tuples)
-   amplitudes = ()                   # Amplitudes of the sources
-   widths = ()                       # widths of the sources
-   evolutions = ()                   # time evolution of the sources
-
-   [flow]
-   type = None                       # Flow type (not supported for now)
-   components = (0, 0)               # Components of the flow velocity [m/s]
+   on = (True, )                     # Whether or not to setup each source
+   origin = ((50, 40), )             # Origins of the sources (tuple of tuples)
+   S0 = (1e4, )                      # Amplitudes of the sources
+   Bx = (5, )                        # Widths of the sources following x (also By and Bz)
+   kx = (2, )                        # Orders of the sources following x (also ky, kz, and k)
+   R = (0, )                         # Radius of the sources (annular sources)
+   evolution = ()                    # Time evolution of the sources (initial pulses if not provided)
 
    [solver]
    resume = True|False               # Whether or not to resume a computation
+   timings = True|False              # Display timing detail
+   nan_check = True|False            # Stop the simulation if NaN are encountered
    nt = 500                          # Number of time iterations
    ns = 10                           # Field saving frequency
    cfl = 0.5                         # Courant–Friedrichs–Lewy number
    save fields = True|False          # Whether or not to save fields
+   save pressure = True|False        # Whether or not to save pressure
    viscous fluxes = True|False       # Compute viscous fluxes
    vorticity = True|False            # Compute vorticity
    shock capture = True|False        # Shock capture procedure
@@ -67,11 +71,11 @@ This file can contain the following entries.
    selective filter n-strength = 0.7 # Strength of the filter
    selective filter 0-strength = 0.1 # Strength on the nearest point from a wall
 
-   [figures]
-   show figures = True|False          # Activate figures
-   show probes = True|False           # Show probes in maps
-   show bz = True|False               # Show PML in maps
-   show bc = True|False               # Show bc profiles
+   [graphics]
+   figures = True|False               # Activate figures
+   probes = True|False                # Show probes in maps
+   bz = True|False                    # Show PML in maps
+   bc = True|False                    # Show bc profiles
    fps = 24                           # Framerate for movies
 
 About *[geometry]* section
@@ -134,24 +138,24 @@ Obstacles and transformations
 To customize the geometry, one can provide a set of custom obstacles to the 
 :py:class:`nsfds3.cpgrid.CartesianGrid` or 
 :py:class:`nsfds3.cpgrid.CurvilinearGrid` constructors. This can 
-be done directly in the configuration file by providing a `geofile` containing a 
-python function called `geoname` that setup a custom geometry. In the same way, 
+be done directly in the configuration file by providing a `file` containing a 
+python function called `name` that setup a custom geometry. In the same way, 
 a curvilinear transformation can be provided to the solver by setting up a 
 python function `curvname`::
 
    [geometry]
-   geofile = path_to_my_file/my_file.py
-   geoname = squares
+   file = path_to_my_file/my_file.py
+   name = squares
    curvname = mountain
 
-The parameter `geofile` specifies the path to a python file that can contain 
+The parameter `file` specifies the path to a python file that can contain 
 function (or class) definitions. The solver will then search this file for 
-`geoname` and/or `curvname` attributes and use them for the simulation. If these 
-attributes are not found in the specified `geofile`, **nsfds3** will search for 
+`name` and/or `curvname` attributes and use them for the simulation. If these 
+attributes are not found in the specified `file`, **nsfds3** will search for 
 them in :py:class:`nsfds3.cpgrid.TestCases`. If no attributes are found, they 
 will be automatically set to `None`.
 
-The `geoname` function must take the `shape` of the grid as input argument and 
+The `name` function must take the `shape` of the grid as input argument and 
 return a list of :py:class:`nsfds3.cpgrid.Obstacle` objects. For example::
 	
     from nsfds3.cpgrid import Obstacle
@@ -184,13 +188,16 @@ About *wall sources*
 
 As mentioned previously, obstacles can be defined with 
 :py:class:`nsfds3.cpgrid.Obstacle`. It is possible to specify one or more faces 
-on each obstacle, which will be treated as a wall whose velocity can be set. 
+on each obstacle, which will be treated as a source whose acoustic pressure can be set. 
 To do this, the parameter `bc` of the obstacle have to be set to **V** for the 
 desired side and the `set_source` method inherited by each obstacle face has to 
 be called.
 
 The `set_source` method takes as input argument a function describing the time 
-evolution of the wall velocity. This function must take the time physical time 
+evolution of the acoustic pressure [Pa] imposed on the face, both in 2d and 3d. 
+The velocity is deduced from the local impedance and follows the outward normal 
+of the face: a positive value creates an overpressure, whatever the face. 
+This function must take the time physical time 
 `t` defined as::
 
    import numpy as np
@@ -211,7 +218,7 @@ tappered cosine (`profile='tukey'`). For example::
     def sine(t):
         """Sinusoïdal time evolution."""
         f = 1 / (50 * t[1])
-        amp = 1
+        amp = 100       # Pa
         return amp * np.sin(2 * np.pi * f * t)
 
 
@@ -221,22 +228,25 @@ tappered cosine (`profile='tukey'`). For example::
         obs.face_right.set_source(func=sine, profile='sine')
         return [obs, ]
 
-About *[sources]* and *[initial pulses]* sections
-=================================================
+About *[sources]* section
+=========================
 
-It is possible to declare `sources` or `initial pulse` as follows::
+It is possible to declare sources as follows::
 
    [sources]
-   on = True
-   origins = (50, 40), (120, 80)
-   amplitudes = 1e4, 2e4
-   widths = 5, 4
-   evolutions = 14, sine
+   on = (True, True)
+   origin = ((50, 40), (120, 80))
+   S0 = (1e4, 2e4)
+   Bx = (5, 4)
+   By = (5, 4)
+   evolution = (14, 'sine')
 
 In this example, two `sources` are specified for a 2d configuration:
 
 	* the first one is located at `(50, 40)` with an amplitude of `1e4` Pa, a width of `5` times de spacial step, and a sinusoïdal time evolution at `14` Hz,
-	* the second one is located at `(120, 80)` with an amplitude of `2e4` Pa, a width of `4` times the spacial step. and a time evolution specified by the `sine` function that must be defined in `geofile`.
+	* the second one is located at `(120, 80)` with an amplitude of `2e4` Pa, a width of `4` times the spacial step. and a time evolution specified by the `sine` function that must be defined in the file given by `file` (section *[geometry]*).
+
+If `evolution` is not provided, sources are initial pressure pulses.
 
 
 Note on the use of *.wav files* as sources

@@ -35,12 +35,12 @@ from time import perf_counter as _pc
 import pathlib as _pathlib
 
 from libfds.cfdtd import cFdtd
-from libfds.cmaths import nan_check
 
 from rich import print
 from rich.panel import Panel
 from rich.progress import track
 
+from nsfds3.cpgrid import build_mesh
 from nsfds3.graphics import MPLViewer
 from nsfds3.utils import misc
 from nsfds3.solver import CfgSetup, CustomInitialConditions
@@ -157,10 +157,11 @@ class FDTD:
         if self.nan_check:
             if res is None:
                 res = self.csolver.residual()
-            if not isinstance(res, float):
-                print('[bold bright_magenta]NaN encountered : exiting simulation')
-                print(nan_check(self.csolver.p))
-                sys.exit(0)
+            if not numpy.isfinite(res):
+                loc = numpy.argwhere(~numpy.isfinite(self.csolver.p))
+                loc = f' at {tuple(int(i) for i in loc[0])}' if len(loc) else ''
+                print(f'[bold bright_magenta]NaN encountered{loc} (iteration {self.cfg.sol.it}) : exiting simulation')
+                sys.exit(1)
 
     def run(self):
         """Run simulation."""

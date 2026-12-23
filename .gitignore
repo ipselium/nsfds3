@@ -28,3 +28,4 @@ tests/test.npy.npz
 tests/configurations/data/*
 tests/configurations/data/base_2d.msh
 tests/configurations/data/curvi_2d.msh
+*.so

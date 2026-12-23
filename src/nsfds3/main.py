@@ -29,11 +29,13 @@ Navier Stokes Finite Differences Solver
 """
 
 import os
+import sys
+import pathlib
 import argparse
 from rich import print
 from nsfds3.cpgrid import build_mesh
 from nsfds3.solver import CfgSetup, FDTD
-from nsfds3.utils import headers, probes_to_wavfile
+from nsfds3.utils import get_objects, headers, probes_to_wavfile
 from nsfds3.graphics import MPLViewer
 
 
@@ -41,14 +43,15 @@ def parse_args():
     """Parse arguments."""
 
     # Options gathered in some parsers
+    # (SUPPRESS: subcommands must not reset options given to their parent)
     commons = argparse.ArgumentParser(add_help=False)
-    commons.add_argument('-q', '--quiet', action='store_true',
+    commons.add_argument('-q', '--quiet', action='store_true', default=argparse.SUPPRESS,
                          help='Run nsfds3 in quiet mode')
-    commons.add_argument('-l', '--notlast', action='store_true',
+    commons.add_argument('-l', '--notlast', action='store_true', default=argparse.SUPPRESS,
                          help='Forbid the use of last configuration')
-    commons.add_argument('-f', '--force-build', dest='force', action='store_true',
+    commons.add_argument('-f', '--force-build', dest='force', action='store_true', default=argparse.SUPPRESS,
                          help='Force grid building')
-    commons.add_argument('-c', '--cfgfile', 
+    commons.add_argument('-c', '--cfgfile', default=argparse.SUPPRESS,
                          help='Path to .conf file to use')
 
     view = argparse.ArgumentParser(add_help=False)
@@ -57,7 +60,7 @@ def parse_args():
     view.add_argument('-r', '--ref', type=int,
                       help='Reference frame for colormap')
     view.add_argument('view', nargs='*', default='p',
-                      choices=['p', 'rho', 'vx', 'vz', 'wx', 'wy', 'wz', 'e'],
+                      choices=['p', 'rho', 'vx', 'vy', 'vz', 'wx', 'wy', 'wz', 'e'],
                       help='Variable to plot')
 
     data = argparse.ArgumentParser(add_help=False)
@@ -179,6 +182,31 @@ def solve(args, cfg, msh):
             plt.probes()
 
 
+def has_last_cfgfile():
+    """Report whether the last configuration file used still exists."""
+    last = pathlib.Path.home() / '.nsfds3' / 'last'
+    return last.is_file() and pathlib.Path(last.read_text().strip() or '.').is_file()
+
+
+def parse_datapath(datapath):
+    """Return absolute path to hdf5 file."""
+    return pathlib.Path(datapath).expanduser().absolute().with_suffix('.hdf5')
+
+
+def has_cfg_backup(datapath):
+    """Report whether the configuration used for the simulation is available along with the data file."""
+    return bool(datapath) and all(parse_datapath(datapath).with_suffix(ext).is_file() for ext in ('.cfg', '.msh'))
+
+
+def set_datapath(cfg, datapath, must_exist=True):
+    """Use datapath rather than the hdf5 file specified in cfg."""
+    path = parse_datapath(datapath)
+    if must_exist and not path.is_file():
+        sys.exit(f'nsfds3: data file not found: {path}')
+    cfg.files.directory = path.parent
+    cfg.files.name = path.name
+
+
 def main():
     """Main function for nsfd3 command line api."""
 
@@ -189,20 +217,25 @@ def main():
     args = parse_args()
 
     # Parse config file
-    if hasattr(args, 'cfgfile'):
+    if getattr(args, 'cfgfile', None):
         cfg = CfgSetup(cfgfile=args.cfgfile)
+    elif args.command in ('show', 'make') and has_cfg_backup(getattr(args, 'datapath', None)):
+        path = parse_datapath(args.datapath)
+        cfg, _ = get_objects(path.parent, path.name)
     else:
-        cfg = CfgSetup(last=True)
+        cfg = CfgSetup(last=not getattr(args, 'notlast', False) and has_last_cfgfile())
 
     # Override values in config file with command line arguments
-    if hasattr(args, 'quiet'):
-        cfg.quiet = args.quiet if args.quiet is not None else cfg.quiet
-    if hasattr(args, 'timing'):
-        cfg.sol.timings = args.timings if args.timings is not None else cfg.sol.timings
-    if hasattr(args, 'nt'):
-        cfg.sol.nt = args.nt if args.nt is not None else cfg.sol.nt
-    if hasattr(args, 'force'):
-        cfg.geo.force = args.force if args.force is not None else cfg.geo.force
+    if getattr(args, 'quiet', False):
+        cfg.quiet = True
+    if getattr(args, 'timings', False):
+        cfg.sol.timings = True
+    if getattr(args, 'nt', None) is not None:
+        cfg.sol.nt = args.nt
+    if getattr(args, 'force', False):
+        cfg.geo.force = True
+    if getattr(args, 'datapath', None):
+        set_datapath(cfg, args.datapath, must_exist=args.command != 'solve')
 
     # legacy : nsfds2 allowed for multiple views on the same frame, not nsfds3!
     if hasattr(args, 'view'):

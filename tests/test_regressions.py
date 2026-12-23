@@ -6,10 +6,16 @@ Non-regression tests of the solver. Run them with::
     python -m unittest tests/test_regressions.py
 """
 
+import ctypes
+import itertools
 import os
 import pathlib
+import subprocess
+import sys
 import tempfile
 import unittest
+from configparser import ConfigParser
+from unittest import mock
 
 # CfgSetup writes in ~/.nsfds3 : keep user files safe
 _HOME = tempfile.TemporaryDirectory()
@@ -17,10 +23,16 @@ os.environ['HOME'] = _HOME.name
 
 import numpy as np
 
+from libfds import cfdtd
 from libfds.cfdtd import cFdtd
+from libfds.filters import laplacian, sfilter
+from nsfds3 import main
 from nsfds3.cpgrid import CartesianGrid, CurvilinearGrid, Obstacle, build_mesh
 from nsfds3.cpgrid.utils import GridError
+from nsfds3.materials import Air
 from nsfds3.solver import CfgSetup, FDTD
+from nsfds3.solver.sources import Source
+from nsfds3.utils import Hdf5Wrapper
 from nsfds3.utils.fdutils import fd_coefficients
 
 
@@ -182,7 +194,7 @@ class WallSource(unittest.TestCase):
 
     sides = ('left', 'right', 'front', 'back', 'bottom', 'top')
 
-    def radiate(self, ndim, side, n, distance, amplitude):
+    def radiate(self, ndim, side, n, distance, amplitude, profile='sine'):
         margin = 25 if ndim == 2 else 14
         i = self.sides.index(side)
         size = [21, ] * ndim
@@ -191,7 +203,7 @@ class WallSource(unittest.TestCase):
         bc = ['W'] * (2 * ndim)
         bc[i] = 'V'
         obs = Obstacle((margin, ) * ndim, tuple(size), env=shape, bc=''.join(bc))
-        getattr(obs, f'face_{side}').set_source(lambda t: amplitude * np.sin(2 * np.pi * 12 * t), profile='sine')
+        getattr(obs, f'face_{side}').set_source(lambda t: amplitude * np.sin(2 * np.pi * 12 * t), profile=profile)
         cfg = simple_cfg(shape, 'WW' * ndim)
         msh = CartesianGrid(shape, steps=(1., ) * ndim, bc='WW' * ndim, obstacles=[obs])
         for face in msh.obstacles.faces:
@@ -214,7 +226,7 @@ class WallSource(unittest.TestCase):
     def test_3d(self):
         levels = []
         for side in self.sides:
-            level, solver = self.radiate(3, side, 16, 5, 0.1)
+            level, solver = self.radiate(3, side, 16, 5, 100)
             levels.append(level)
             # Other boundary conditions must still be applied (before filtering)
             solver.efluxes_integrate()
@@ -222,6 +234,37 @@ class WallSource(unittest.TestCase):
             self.assertEqual(abs(ru[0]).max() + abs(ru[-1]).max(), 0)
         self.assertGreater(min(levels), 1)
         self.assertLess(max(levels) / min(levels) - 1, 0.05)
+
+    def test_pressure(self):
+        """Evolution is an acoustic pressure, positive for each face, in 2d and 3d."""
+        for ndim in (2, 3):
+            for side in self.sides[:2 * ndim]:
+                solver = self.radiate(ndim, side, 1, 5, 0)[1]
+                i, shape = self.sides.index(side), solver.p.shape
+                margin = 25 if ndim == 2 else 14
+                obs = Obstacle((margin, ) * ndim, tuple(s - 2 * margin for s in shape), env=shape,
+                               bc=''.join('V' if n == i else 'W' for n in range(2 * ndim)))
+                getattr(obs, f'face_{side}').set_source(lambda t: np.full_like(t, 100.))
+                cfg = simple_cfg(shape, 'WW' * ndim)
+                msh = CartesianGrid(shape, steps=(1., ) * ndim, bc='WW' * ndim, obstacles=[obs])
+                for face in msh.obstacles.faces:
+                    if face.bc == 'V':
+                        face.source_evolution = face.source_function(np.arange(200) * cfg.dt)
+                solver = cFdtd(cfg, msh, Fields())
+                cfg.sol.it = 1
+                solver.efluxes_integrate()
+                center = [s // 2 for s in shape]
+                center[i // 2] = margin if i % 2 == 0 else shape[i // 2] - margin - 1
+                center = tuple(center)
+                momentum = [solver.ru, solver.rv, getattr(solver, 'rw', None)][i // 2][center]
+                p = (solver.re[center] - momentum ** 2 / solver.r[center] / 2) * (cfg.tp.gamma - 1) - cfg.tp.p0
+                self.assertAlmostEqual(p, 100, 6)
+                self.assertAlmostEqual(momentum * cfg.tp.c0 * (1 if i % 2 else -1), 100, delta=0.2)
+
+    def test_3d_profile(self):
+        """Tukey window is wider than the sine one."""
+        sine, tukey = [self.radiate(3, 'right', 16, 5, 100, p)[0] for p in ('sine', 'tukey')]
+        self.assertGreater(tukey, 1.05 * sine)
 
 
 class HeatFlux(unittest.TestCase):
@@ -342,6 +385,246 @@ class Sources(unittest.TestCase):
     def test_fd_coefficients(self):
         for value, expected in zip(fd_coefficients().values(), (1/12, -2/3, 2/3, -1/12)):
             self.assertAlmostEqual(value, expected)
+
+
+class NanAndResidual(unittest.TestCase):
+
+    def test_nan_stops_simulation(self):
+        for shape in ((48, 40), (24, 24, 24)):
+            n = len(shape)
+            cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps={(1., ) * n}\nbc={"WW" * n}\n'
+                           '[solver]\nnt=100\nns=10\nnan_check=True\n[files]\noverwrite=True\n[sources]\non=False\n')
+            fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
+            fdtd.csolver.re[(12, ) * n] = np.nan
+            with self.assertRaises(SystemExit) as error:
+                fdtd.run()
+            self.assertEqual(error.exception.code, 1)
+            self.assertEqual(cfg.sol.it, 10)
+
+    def test_residual(self):
+        for shape in ((48, 40), (24, 22, 20)):
+            cfg = simple_cfg(shape, 'WW' * len(shape))
+            p = np.random.default_rng(0).normal(size=shape)
+            solver = cFdtd(cfg, CartesianGrid(shape, bc='WW' * len(shape)), Fields(p=p))
+            for _ in range(3):
+                self.assertAlmostEqual(solver.residual(), np.sqrt((acoustic_pressure(solver) ** 2).mean()), 10)
+
+
+class Vorticity(unittest.TestCase):
+
+    def test_analytical(self):
+        for shape in ((60, 56), (40, 38, 36)):
+            n = len(shape)
+            x = np.meshgrid(*[np.arange(s) / 10 for s in shape], indexing='ij')
+            fields = dict(r=np.ones(shape), ru=np.sin(x[1]), rv=np.cos(x[0]), re=np.full(shape, 2.5e5))
+            expected = {'wz': -np.sin(x[0]) - np.cos(x[1])}
+            if n == 3:
+                fields['ru'] = fields['ru'] + x[2] ** 2
+                fields['rw'] = np.sin(x[0]) * np.cos(x[1])
+                expected['wx'] = -np.sin(x[0]) * np.sin(x[1])
+                expected['wy'] = 2 * x[2] - np.cos(x[0]) * np.cos(x[1])
+            cfg = simple_cfg(shape, 'WW' * n, steps=(0.1, ) * n)
+            solver = cFdtd(cfg, CartesianGrid(shape, steps=(0.1, ) * n, bc='WW' * n), OldFields(**fields))
+            solver.vrt_update()
+            for name, value in expected.items():
+                self.assertLess(abs(np.array(getattr(solver, name)) - value).max(), 1e-4)
+
+
+class Filters(unittest.TestCase):
+
+    def check(self, func):
+        """Filtering a 2d/3d array must be the same as filtering each of its lines."""
+        for shape in ((24, 40), (40, 24), (20, 24, 28)):
+            u = np.random.default_rng(0).normal(size=shape)
+            for axis in range(len(shape)):
+                lines = np.moveaxis(u, axis, 0)
+                ref = np.array(func(np.ascontiguousarray(lines.reshape(shape[axis], -1)), axis=0))
+                for threads in (1, 2):
+                    out = np.moveaxis(np.array(func(u.copy(), axis=axis, threads=threads)), axis, 0)
+                    self.assertLess(abs(out - ref.reshape(lines.shape)).max(), 1e-12)
+            with self.assertRaises(ValueError):
+                func(u, axis=len(shape))
+
+    def test_sfilter(self):
+        self.check(lambda u, **kwargs: sfilter(u, copy=True, **kwargs))
+
+    def test_laplacian(self):
+        self.check(laplacian)
+
+    def test_import(self):
+        """libfds.filters must not depend on symbols of libfds.cfdtd."""
+        subprocess.run([sys.executable, '-c', 'import libfds.filters'], check=True, capture_output=True)
+
+
+class Kernels(unittest.TestCase):
+
+    def test_threads(self):
+        """Finite difference kernels must not depend on the number of threads."""
+        lib, uint, pointer = ctypes.CDLL(cfdtd.__file__), ctypes.c_uint, ctypes.POINTER(ctypes.c_double)
+        rng, odn = np.random.default_rng(0), np.full(30, 1.3)
+        for ndim, kind, axis, scheme, step in itertools.product('23', ('', 'sub_', 'add_', 'cpy_'), 'xyz', 'cpm', 'sv'):
+            name = f'd{ndim}{kind}{axis}{scheme}_{step}'
+            if not hasattr(lib, name):
+                continue
+            shape = (24, 26, 28)[:int(ndim)]
+            v, init = rng.normal(size=shape), rng.normal(size=shape)
+            limits = []
+            for ax, n in zip('xyz', shape):
+                limits += {'c': [5, n - 6], 'p': [0, 4], 'm': [n - 5, n - 1]}[scheme] if ax == axis else [0, n - 1]
+            out = []
+            for threads in (1, 2):
+                dv = init.copy()
+                arrays = [dv, v] + ([init] if kind == 'cpy_' else [])
+                getattr(lib, name)(*[a.ctypes.data_as(pointer) for a in arrays],
+                                   ctypes.c_double(1.3) if step == 's' else odn.ctypes.data_as(pointer),
+                                   *[uint(n) for n in shape[1:]], *[uint(n) for n in limits], uint(threads))
+                out.append(dv)
+            with self.subTest(name=name):
+                self.assertGreater(abs(out[0] - init).max(), 0)
+                self.assertLess(abs(out[0] - out[1]).max(), 1e-12)
+
+
+class Pressure(unittest.TestCase):
+
+    def test_pressure_not_saved(self):
+        for shape in ((48, 40), (24, 22, 20)):
+            n = len(shape)
+            out = []
+            for save in (True, False):
+                cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps={(1., ) * n}\nbc={"WW" * n}\n'
+                               f'[solver]\nnt=20\nsave pressure={save}\n[files]\noverwrite=True\n'
+                               '[sources]\nS0=(100., )\nBx=(3., )\nBy=(3., )\nBz=(3., )\n')
+                FDTD(cfg, build_mesh(cfg), quiet=True).run()
+                with Hdf5Wrapper(cfg.files.data_path) as data:
+                    out.append(data.get('p', 20))
+            self.assertGreater(abs(out[0]).max(), 1)
+            self.assertLess(abs(out[0] - out[1]).max(), 1e-6)
+
+
+class Configuration(unittest.TestCase):
+
+    def test_write(self):
+        """A configuration must be the same after having been written then read."""
+        text = ('[geometry]\nshape=(64, 48)\nsteps=(1., 1.)\nbc=AAWW\nbz filter order=7\n'
+                '[solver]\nsave pressure=False\n[thermophysic]\nnorm=True\nrho0=2.\n'
+                "[sources]\norigin=((32, 24), (20, 24))\non=(True, True)\nS0=(1., 2.)\nevolution=(14., 'evolution_sine')\n")
+        cfg = make_cfg(text)
+        cfg.write(cfg.path / 'copy.conf')
+        copy = CfgSetup(cfg.path / 'copy.conf')
+        for c in (cfg, copy):
+            self.assertEqual(c.geo.bz_filter_order, 7)
+            self.assertFalse(c.sol.save_p)
+            self.assertEqual(c.tp._rho0, 2)
+            self.assertEqual(c.src.evolution[0], 14)
+            self.assertEqual(c.src.evolution[1].__name__, 'evolution_sine')
+
+    def test_geometry_file(self):
+        """Geometry file is relative to the configuration file, not to the current directory."""
+        directory = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name))
+        (directory / 'nsfds3_test_geometry.py').write_text(
+            'from nsfds3.cpgrid import Obstacle\n'
+            'def square(shape):\n    return [Obstacle((20, 20), (12, 12), env=shape, bc="WWWW")]\n')
+        cfg = make_cfg("[geometry]\nshape=(64, 64)\nsteps=(1., 1.)\nbc=WWWW\n"
+                       "file='nsfds3_test_geometry.py'\nname=square\n", directory)
+        self.assertEqual(len(cfg.geo.obstacles), 1)
+
+    def test_examples(self):
+        """Examples of the documentation must be up to date."""
+        path = pathlib.Path(__file__).absolute().parent.parent / 'docs' / 'source' / 'examples'
+        for name, sources, wall in (('base_2d', 1, 0), ('curvi_2d', 1, 0), ('base_3d', 1, 0), ('wall_source', 0, 1)):
+            with self.subTest(name=name):
+                directory = tempfile.mkdtemp(dir=_HOME.name)
+                text = (path / f'{name}.conf').read_text()
+                cfg = make_cfg(text.replace('[general]\n', '').replace('quiet = False', ''), directory)
+                known = pathlib.Path(directory) / 'known.conf'
+                cfg.write(known)
+                keys = ConfigParser(allow_no_value=True)
+                keys.read(known)
+                example = ConfigParser(allow_no_value=True)
+                example.read(path / f'{name}.conf')
+                for section in example.sections():
+                    self.assertLessEqual(set(example[section]), set(keys[section]))
+                self.assertEqual(len(cfg.src.ics), sources)
+                self.assertEqual(len(cfg.geo.obstacles), 1)
+                self.assertEqual(sum(f.bc == 'V' for o in cfg.geo.obstacles for f in o.faces), wall)
+                self.assertEqual(bool(cfg.geo.curvfunc), name == 'curvi_2d')
+
+    def test_sources(self):
+        self.assertEqual(Source((1, 2, 3), Bx=1, By=2, Bz=3).Bz, 3)
+
+
+class Gas(unittest.TestCase):
+
+    def test_comparison(self):
+        self.assertNotEqual(Air(rho0=1.2), Air(rho0=1.3))
+        self.assertEqual(Air(rho0=1.2), Air(rho0=1.2))
+
+    def test_norm(self):
+        """Normalized results must be the same as those given by the dimensional problem."""
+        shape, h, out = (48, 40), 1e-6, []
+        x, y = np.meshgrid(*[np.arange(n) - n // 2 for n in shape], indexing='ij')
+        p = 1e3 * np.exp(-(x ** 2 + y ** 2) / 10)
+        for norm in (False, True):
+            cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps=({h}, {h})\nbc=WWWW\n[thermophysic]\nnorm={norm}\n'
+                           '[solver]\nnt=100\nshock capture=False\n[sources]\non=False\n')
+            scale = cfg.tp._rho0 * cfg.tp._c0 ** 2 if norm else 1.
+            self.assertAlmostEqual(cfg.tp.p0 / (cfg.tp.rho0 * cfg.tp.R), cfg.tp.T0)
+            self.assertAlmostEqual(cfg.tp.prandtl, Air().prandtl)
+            solver = cFdtd(cfg, CartesianGrid(shape, steps=(h, h), bc='WWWW'), Fields(p=p / scale))
+            advance(solver, cfg, 60)
+            out.append(acoustic_pressure(solver) * scale)
+        self.assertLess(abs(out[0] - out[1]).max(), 1e-6 * abs(out[0]).max())
+
+
+class CommandLine(unittest.TestCase):
+
+    def run_main(self, *args):
+        """Run command, and return the configuration used."""
+        used = []
+        with mock.patch('sys.argv', ['nsfds3', *args]), \
+             mock.patch.object(main, 'build_mesh'), \
+             mock.patch.object(main, 'solve', lambda args, cfg, msh: used.extend((args, cfg))), \
+             mock.patch.object(main, 'show', lambda args, cfg, msh: used.extend((args, cfg))):
+            main.main()
+        return used
+
+    def test_options(self):
+        cfgfile = make_cfg('[geometry]\nforce=True\nshape=(48, 48)\nsteps=(1., 1.)\nbc=WWWW\n').cfgfile
+        directory = tempfile.mkdtemp(dir=_HOME.name)
+        _, cfg = self.run_main('solve', '-c', str(cfgfile))
+        self.assertTrue(cfg.quiet and cfg.geo.force)
+        self.assertFalse(cfg.sol.timings)
+        _, cfg = self.run_main('solve', '-c', str(cfgfile), '-t', '-n', '70', '-d', f'{directory}/other.hdf5')
+        self.assertTrue(cfg.sol.timings)
+        self.assertEqual(cfg.sol.nt, 70)
+        self.assertEqual(str(cfg.files.data_path), f'{directory}/other.hdf5')
+
+    def test_last(self):
+        cfgfile = make_cfg('[geometry]\nshape=(48, 48)\nsteps=(1., 1.)\nbc=WWWW\n').cfgfile
+        self.assertEqual(self.run_main('solve')[1].cfgfile, cfgfile)
+        current = os.getcwd()
+        try:
+            os.chdir(tempfile.mkdtemp(dir=_HOME.name))    # Default configuration creates ./data
+            self.assertNotEqual(self.run_main('solve', '-l', '-q')[1].cfgfile, cfgfile)
+        finally:
+            os.chdir(current)
+
+    def test_from_cfg(self):
+        cfg = make_cfg('[geometry]\nshape=(48, 48)\nsteps=(1., 1.)\nbc=WWWW\n[solver]\nnt=10\n[files]\noverwrite=True\n')
+        for arg in (cfg, cfg.cfgfile, str(cfg.cfgfile)):
+            self.assertEqual(FDTD.from_cfg(arg).msh.shape, (48, 48))
+
+    def test_show(self):
+        cfg = make_cfg('[geometry]\nshape=(48, 48)\nsteps=(1., 1.)\nbc=WWWW\n[solver]\nnt=10\n[files]\noverwrite=True\n')
+        FDTD(cfg, build_mesh(cfg), quiet=True).run()
+        make_cfg('')
+        args, used = self.run_main('show', 'frame', 'vy', '-d', str(cfg.files.data_path))
+        self.assertEqual(args.view, 'vy')
+        self.assertEqual(used.geo.shape, (48, 48))
+        args, used = self.run_main('show', '-c', str(cfg.cfgfile), 'frame')
+        self.assertEqual(used.cfgfile, cfg.cfgfile)
+        with self.assertRaises(SystemExit):
+            self.run_main('show', 'frame', '-d', str(cfg.files.directory / 'missing.hdf5'))
 
 
 if __name__ == '__main__':

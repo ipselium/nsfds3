@@ -41,13 +41,19 @@ class Air:
         Ratio of heat capacities
     norm: bool, optional
         If True, normalize the thermophysical parameters
+
+    Note
+    ----
+    If `norm` is True, density is normalized by :math:`\\rho_0`, velocities by :math:`c_0`, and
+    pressure by :math:`\\rho_0 c_0^2`. Lengths remain in m, so that time is given in
+    :math:`c_0 t`, and temperature remains in K.
     """
 
     Tref = constants.zero_Celsius  # Temperature 0°C [K]
     Rgp = constants.R              # Molar gas constant
     Ssu = 110.4                    # Sutherland constant
-    mu0 = 17.16e-6                 # Dynamic viscosity at T = 0 deg [Pa.s]
-    k = 0.026                      # thermal conductivity. Almost constant % temperature.
+    _mu0 = 17.16e-6                # Dynamic viscosity at T = 0 deg [Pa.s]
+    _k = 0.026                     # thermal conductivity. Almost constant % temperature.
     Mmol = 28.9647e-3              # Molar mass of air [kg/mol]
 
     def __init__(self, rho0=1.2, T0=20, gamma=1.4, norm=False):
@@ -56,10 +62,7 @@ class Air:
         self.T0 = T0 + self.Tref
         self.gamma = gamma
 
-        self._norm = False
-        self._norm_factor = self.T0 / self.c0   # [K.m^{-1}.s]
-        if norm:
-            self.norm = True
+        self.norm = norm
 
     @staticmethod
     def from_cfg(cfg):
@@ -86,11 +89,16 @@ class Air:
         return self._rho0
 
     @property
+    def _c0(self):
+        """Celerity of sound [m.s^{-1}], normalized or not."""
+        return np.sqrt(self.T0 * (self.Rgp / self.Mmol) * self.gamma)
+
+    @property
     def c0(self):
         """Celerity of sound [m.s^{-1}]."""
         if self.norm:
             return 1.
-        return np.sqrt(self.T0 * self.R * self.gamma)
+        return self._c0
 
     @property
     def p0(self):
@@ -101,7 +109,7 @@ class Air:
     def R(self):
         """Gas constant of air [J.kg^{-1}.K^{-1}]."""
         if self.norm:
-            return self.Rgp / self.Mmol * self._norm_factor
+            return self.Rgp / self.Mmol / self._c0**2
         return self.Rgp / self.Mmol
 
     @property
@@ -113,6 +121,20 @@ class Air:
     def Cp(self):
         """Mass heat capacity at constant pressure [J.kg^{-1}.K^{-1}]."""
         return self.Cv * self.gamma
+
+    @property
+    def mu0(self):
+        """Dynamic viscosity at T = 0°C [Pa.s]."""
+        if self.norm:
+            return self._mu0 / (self._rho0 * self._c0)
+        return self._mu0
+
+    @property
+    def k(self):
+        """Thermal conductivity [W.m^{-1}.K^{-1}]."""
+        if self.norm:
+            return self._k / (self._rho0 * self._c0**3)
+        return self._k
 
     @property
     def mu(self):
@@ -127,7 +149,7 @@ class Air:
 
     def __eq__(self, other):
         """Report whether self and other are the same."""
-        return misc.are_equals(self, other, attrs=['rho', 'T0', 'gamma', 'norm'])
+        return misc.are_equals(self, other, attrs=['_rho0', 'T0', 'gamma', 'norm'])
 
     def __str__(self):
         s = "\n[Thermophysic]"
