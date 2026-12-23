@@ -1,5 +1,6 @@
 graft docs/source
-include tests/test_regressions.py
+include tests/test_regressions.py tests/test_curvi.py
+exclude tests/test.py
 include changelog.rst CITATION.cff
 recursive-include src *.pyx
 global-exclude *.so *.html .DS_Store

@@ -889,10 +889,10 @@ class PlyViewer:
                        ('x', 'x2', 'x3'),
                        ((r'', self.x),
                         (r'$z \, [m]$', self.z),
-                        ('$x \, [m]$', self.x)),
+                        (r'$x \, [m]$', self.x)),
                        ((r'$y \, [m]$', self.y),
                         (r'', self.y),
-                        ('$z \, [m]$', self.z)))
+                        (r'$z \, [m]$', self.z)))
 
             for row, col, side, rev, anchor, (ax1l, ax1), (ax2l, ax2) in axis:
 

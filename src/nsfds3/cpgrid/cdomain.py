@@ -74,6 +74,7 @@ class ComputationDomains:
         self.bounds = self.obstacles.bounds
         self.buffer = Domain(**buffer_kwargs(self.bc, self.bz_n, self.shape))
 
+        self._check_gaps()
         self.find_domains()
 
         if free:
@@ -211,6 +212,35 @@ class ComputationDomains:
 
         if not self.is_valid:
             print("Computation domain seems not to be valid.")
+
+    def _check_gaps(self):
+        """Uncentered schemes must not read values inside another obstacle, or beyond the bounds."""
+
+        if not len(self.obstacles):
+            return
+
+        solid = numpy.zeros(self.shape, dtype=bool)
+        for obs in self.obstacles:
+            solid[obs.sn] = True
+
+        for ax, size in enumerate(self.shape):
+            # Positions of the first and last points of the fluid along each line, walls of the obstacles included
+            lines = numpy.moveaxis(solid, ax, -1)
+            edges = numpy.diff(numpy.pad(~lines, [(0, 0)] * (self.ndim - 1) + [(1, 1)]).astype(numpy.int8), axis=-1)
+            start = numpy.argwhere(edges == 1)
+            stop = numpy.argwhere(edges == -1)
+            first = numpy.maximum(start[:, -1] - 1, 0)
+            last = numpy.minimum(stop[:, -1], size - 1)
+            narrow = last - first + 1 < self.stencil
+            if self.bc[2 * ax] == 'P':      # See _check_uncentered
+                narrow &= (start[:, -1] > 0) & (stop[:, -1] < size)
+            if narrow.any():
+                i = numpy.flatnonzero(narrow)[0]
+                loc = [int(n) for n in start[i, :-1]]
+                loc.insert(ax, f'{first[i]}-{last[i]}')
+                raise GridError(f"Obstacle too close to another one, or to a boundary, along {'xyz'[ax]}: "
+                                f"at least {self.stencil} points are required between them, walls included "
+                                f"[{last[i] - first[i] + 1} points at ({', '.join(str(n) for n in loc)})]")
 
     def _check_uncentered(self, cuboid, ax, name):
         """Uncentered schemes can't cross periodic boundaries."""

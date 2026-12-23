@@ -13,6 +13,7 @@ This file can contain the following entries.
    [general]
    version = 0.1.0
    quiet = True|False                # Quiet mode
+   mp = True|False                   # Use several threads (True by default)
 
    [files]
    directory = data/                 # Path to data file (relative to the configuration file)
@@ -94,8 +95,10 @@ They are declared in the following order::
 
 and must therefore have a length that is twice the dimension of the geometry 
 (4 boundary conditions in 2d and 6 in 3d). If a periodic condition is specified 
-on a side, it **must also be specified** on the opposite side. An error is raised if an 
-obstacle is too close to a periodic boundary.
+on a side, it **must also be specified** on the opposite side.
+
+At least 11 points, walls included, are required between two obstacles, or between an obstacle
+and a boundary. An error is raised otherwise.
 
 For instance, for a 2d geometry, one can write::
 
@@ -204,6 +207,14 @@ As it is applied at each time iteration, what matters is the ratio of `selective
 to `cfl`, which should be at least 0.7. A warning is displayed otherwise. With the default
 values (0.4 and 0.5), a wave described by 10 points per wavelength loses less than 0.01 % of its amplitude
 per wavelength.
+
+About the *time step*
+=====================
+
+The time step is `cfl * min(steps) / c0`. With a curvilinear grid, the points can be closer than `steps`,
+and the simulation is then less stable. The attribute `distortion` of the grid is the ratio to apply
+to `cfl` to take it into account. A warning is displayed, with the value of `cfl` to use, if
+`cfl * distortion` is greater than 0.95. The time step is never modified automatically.
 
 About *wall sources*
 ====================

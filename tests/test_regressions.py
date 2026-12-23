@@ -17,7 +17,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import warnings
 from configparser import ConfigParser
 from unittest import mock
 
@@ -35,13 +37,13 @@ from libfds import cfdtd
 from libfds.cfdtd import cFdtd
 from libfds.filters import laplacian, sfilter
 from nsfds3 import main
-from nsfds3.cpgrid import CartesianGrid, CurvilinearGrid, Obstacle, build_mesh
+from nsfds3.cpgrid import CartesianGrid, CurvilinearGrid, Obstacle, TestCases, build_mesh
 from nsfds3.cpgrid.utils import GridError
 from nsfds3.graphics import MPLViewer
 from nsfds3.materials import Air
 from nsfds3.solver import CfgSetup, CustomInitialConditions, FDTD
 from nsfds3.solver.sources import Source
-from nsfds3.utils import Hdf5Wrapper
+from nsfds3.utils import Hdf5Wrapper, misc
 from nsfds3.utils.fdutils import fd_coefficients
 
 
@@ -265,6 +267,112 @@ class ObstacleStability(unittest.TestCase):
                 FDTD(cfg, msh, ics=Fields(), quiet=False, overwrite=True)
             with self.subTest(nu=nu, cfl=cfl):
                 self.assertEqual('too weak' in out.getvalue(), expected)
+
+
+class NarrowGaps(unittest.TestCase):
+    """Uncentered schemes need 11 points between two walls."""
+
+    def grid(self, *obstacles, bc='WWWW', shape=(80, 70)):
+        return CartesianGrid(shape, steps=(1., ) * len(shape), bc=bc,
+                             obstacles=[Obstacle(o, s, env=shape, bc='WW' * len(shape)) for o, s in obstacles])
+
+    def test_bounds(self):
+        self.grid(((10, 10), (60, 50)))         # 11 points on each side
+        for origin, size in (((9, 20), (20, 20)), ((20, 9), (20, 20)), ((30, 20), (41, 20)), ((20, 30), (20, 31))):
+            with self.subTest(origin=origin, size=size), self.assertRaises(GridError), warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                self.grid((origin, size))
+
+    def test_between_obstacles(self):
+        self.grid(((12, 20), (20, 20)), ((41, 20), (20, 20)))
+        self.grid(((12, 20), (20, 20)), ((31, 20), (20, 20)))   # Side by side
+        with self.assertRaises(GridError), warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            self.grid(((12, 20), (20, 20)), ((40, 20), (20, 20)))
+
+    def test_3d(self):
+        self.grid(((12, 12, 10), (12, 12, 12)), bc='WWWWWW', shape=(36, 36, 32))
+        with self.assertRaises(GridError), warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            self.grid(((12, 12, 9), (12, 12, 12)), bc='WWWWWW', shape=(36, 36, 32))
+
+    def test_templates(self):
+        for func in TestCases.all:
+            if func.__name__ not in ('cells2d', 'circle', 'edges'):
+                with self.subTest(name=func.__name__):
+                    self.assertGreaterEqual(len(CartesianGrid((256, 256), bc='WWWW', obstacles=func((256, 256))).obstacles), 0)
+
+
+class CurvilinearObstacles(unittest.TestCase):
+
+    @staticmethod
+    def distorted(x, y):
+        return x + 4 * np.sin(y / 9), y + 4 * np.sin(x / 9)
+
+    def test_rest_2d(self):
+        """Uncentered schemes are not those of the metrics: nothing must move at rest anyway."""
+        shape = (80, 70)
+        cfg = simple_cfg(shape, 'WWWW')
+        msh = CurvilinearGrid(shape, steps=(1., 1.), bc='WWWW', curvfunc=self.distorted,
+                              obstacles=[Obstacle((25, 25), (20, 20), env=shape, bc='WWWW')])
+        solver = cFdtd(cfg, msh, Fields(p=None))
+        advance(solver, cfg, 50)
+        self.assertLess(abs(acoustic_pressure(solver)).max(), 1e-6)
+
+    def test_rest_3d(self):
+        shape = (36, 36, 34)
+        cfg = simple_cfg(shape, 'WWWWWW')
+        msh = CurvilinearGrid(shape, steps=(1., ) * 3, bc='WWWWWW',
+                              curvfunc=lambda x, y, z: (x + 2 * np.sin(y / 9), y + 2 * np.sin(z / 9), z + 2 * np.sin(x / 9)),
+                              obstacles=[Obstacle((12, 12, 11), (12, 12, 12), env=shape, bc='WWWWWW')])
+        solver = cFdtd(cfg, msh, Fields(p=None))
+        advance(solver, cfg, 20)
+        self.assertLess(abs(acoustic_pressure(solver)).max(), 1e-6)
+
+    def test_cfl_warning(self):
+        for factor, cfl, expected in ((1, 0.5, False), (0.3, 0.5, True), (0.3, 0.3, False)):
+            cfg = simple_cfg((40, 40), 'WWWW', solver=f'cfl={cfl}\n')
+            msh = CurvilinearGrid((40, 40), steps=(1., 1.), bc='WWWW', curvfunc=lambda x, y: (x.copy(), factor * y))
+            self.assertAlmostEqual(msh.distortion, np.sqrt((1 + factor ** -2) / 2))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                FDTD(cfg, msh, ics=Fields(), quiet=False, overwrite=True)
+            with self.subTest(factor=factor, cfl=cfl):
+                self.assertEqual('time step may be too large' in out.getvalue(), expected)
+
+
+class SmallFixes(unittest.TestCase):
+
+    def test_mp(self):
+        """Only one thread must be used if mp is False, and results must be the same."""
+        p = []
+        for mp in (True, False):
+            cfg = make_cfg('[geometry]\nshape=(400, 400)\nsteps=(1., 1.)\nbc=WWWW\n[solver]\nnt=1000\n[sources]\non=False\n')
+            cfg.mp = mp
+            x, y = np.meshgrid(np.arange(400) - 200, np.arange(400) - 200, indexing='ij')
+            msh = CartesianGrid((400, 400), steps=(1., 1.), bc='WWWW',
+                                obstacles=[Obstacle((100, 100), (50, 50), env=(400, 400), bc='WWWW')])
+            solver = cFdtd(cfg, msh, Fields(p=np.ascontiguousarray(100 * np.exp(-(x ** 2 + y ** 2) / 20))))
+            wall, cpu = time.perf_counter(), time.process_time()
+            advance(solver, cfg, 60)
+            wall, cpu = time.perf_counter() - wall, time.process_time() - cpu
+            p.append(np.array(solver.p))
+        self.assertLess(cpu, 1.2 * wall)
+        np.testing.assert_array_equal(*p)
+
+    def test_secs_to_dhms(self):
+        for secs, expected in ((1.005, '00:01:00'), (1.05, '00:01:05'), (61.5, '01:01:50')):
+            self.assertEqual(misc.secs_to_dhms(secs), expected)
+
+    def test_missing_configuration(self):
+        with self.assertRaisesRegex(FileNotFoundError, 'nowhere.conf'):
+            CfgSetup('nowhere.conf')
+
+    def test_wrapper_accepts_str(self):
+        cfg = simple_cfg((40, 40), 'WWWW')
+        FDTD(cfg, CartesianGrid((40, 40), steps=(1., 1.), bc='WWWW'), ics=Fields(), quiet=True, overwrite=True)
+        with Hdf5Wrapper(str(cfg.files.data_path)) as data:
+            self.assertEqual(data.ns, cfg.sol.ns)
 
 
 class Absorbing(unittest.TestCase):

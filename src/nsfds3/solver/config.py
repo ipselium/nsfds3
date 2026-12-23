@@ -745,7 +745,7 @@ class CfgSetup:
         self.load(cfgfile, last)
 
     def load(self, cfgfile=None, last=False):
-        """Load configuration file `cfgfile`. If file is not found, fallback to default configuration.
+        """Load configuration file `cfgfile`. An error is raised if this file is not found.
 
         Parameters
         ----------
@@ -758,7 +758,10 @@ class CfgSetup:
         if cfgfile is None and not last:
             path, cfgfile = self.path_current, pathlib.Path('tmp.conf')
         elif cfgfile:
+            name = cfgfile
             path, cfgfile = self._load(cfgfile)
+            if cfgfile is None and not last:
+                raise FileNotFoundError(f'Configuration file not found: {name}')
 
         if cfgfile is None and last:
             path, cfgfile = self._load(self.cfgfile_last)

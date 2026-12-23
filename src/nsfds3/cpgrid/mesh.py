@@ -27,6 +27,7 @@ The `mesh` module provides tools to build meshes:
     * :py:class:`CurvilinearGrid`: Build curvilinear grid
 """
 
+import itertools
 import re
 import numpy as np
 from rich import print
@@ -213,6 +214,30 @@ class CartesianGrid:
         if self.ndim == 3:
             return self.x, self.y, self.z
         return self.x, self.y
+
+    @property
+    def distortion(self):
+        """Ratio between the time step allowed by a regular grid (min(steps) for all axes), and by this one.
+
+        Note
+        ----
+        `dt` is calculated with `steps`, which are not the distances between the points of a curvilinear grid.
+        In terms of stability, the cfl is multiplied by this ratio.
+        """
+        names = 'xyz'[:self.ndim]
+        if hasattr(self, 'dx_du'):
+            rows = [[getattr(self, f'd{ax}_d{v}') for v in 'uvw'[:self.ndim]] for ax in names]
+        else:
+            rows = [[float(i == j) for j in range(self.ndim)] for i in range(self.ndim)]
+        rows = [[v / d for v in row] for row, d in zip(rows, self.steps)]
+
+        # Largest norm of (+-) grad(x)/dx (+-) grad(y)/dy (+-) grad(z)/dz
+        worst = 0
+        for signs in itertools.product((1, -1), repeat=self.ndim - 1):
+            total = [sum(s * row[i] for s, row in zip((1, ) + signs, rows)) for i in range(self.ndim)]
+            worst = max(worst, float(np.max(np.sqrt(sum(np.square(t) for t in total)))))
+
+        return worst * min(self.steps) / np.sqrt(self.ndim)
 
     def get_obstacles(self):
         """Get obstacles coordinates."""

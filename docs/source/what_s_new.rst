@@ -15,6 +15,12 @@ Next version
 - The default value of `selective filter n-strength` is now 0.4 instead of 0.2, which was too weak with obstacles:
   oscillations could grow from their corners, in 3d and on curvilinear grids in particular. A warning is
   displayed if the filter is too weak. Existing configuration files that contain 0.2 should be updated.
+- An error is raised if there are less than 11 points between two obstacles, or between an obstacle and a
+  boundary. This was only a warning, but the results were wrong.
+- Nothing moves at rest anymore on curvilinear grids with obstacles (spurious pressure up to 0.3 Pa before).
+- A warning is displayed if the time step is too large for a curvilinear grid.
+- `mp = False` now limits the simulation to one thread. This option had no effect.
+- An error is raised if the configuration file is not found.
 - The number of threads is chosen again every 500 iterations: a machine that is busy when the
   simulation starts no longer slows down the whole simulation.
 

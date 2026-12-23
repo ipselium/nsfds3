@@ -109,6 +109,7 @@ class FDTD:
         self.nan_check = nan_check if isinstance(nan_check, bool) else self.cfg.sol.nan_check
 
         self._check_filter()
+        self._check_cfl()
 
         # Initialize timer
         self._timings = {}
@@ -155,6 +156,20 @@ class FDTD:
         if not self.quiet and len(self.msh.obstacles) and strength < ratio * self.cfg.sol.cfl:
             print('[bold bright_magenta]Warning : selective filter may be too weak to be stable near the obstacles.\n'
                   f'Set `selective filter n-strength` to at least {ratio * self.cfg.sol.cfl:.2f}, or reduce `cfl`.')
+
+    def _check_cfl(self, limit=0.95):
+        """Warn if the time step is too large for this grid.
+
+        Note
+        ----
+        The time step only depends on `steps` and `cfl`, while the points of a curvilinear grid can be closer.
+        The measured limit of `cfl * msh.distortion` is about 1.
+        """
+        distortion = self.msh.distortion
+        if not self.quiet and self.cfg.sol.cfl * distortion > limit:
+            print('[bold bright_magenta]Warning : time step may be too large to be stable on this grid '
+                  f'(effective cfl of {self.cfg.sol.cfl * distortion:.2f}).\n'
+                  f'Set `cfl` to {int(100 * limit / distortion) / 100:.2f} or less.')
 
     def _log(self):
         """Display informations about the simulation."""

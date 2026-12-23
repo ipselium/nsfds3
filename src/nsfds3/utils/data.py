@@ -288,10 +288,10 @@ class Hdf5Wrapper:
     def __init__(self, path):
 
         self.path = pathlib.Path(path)
-        if not path.is_file():
+        if not self.path.is_file():
             raise FileNotFoundError('Unable to find hdf5 file.')
 
-        self.data = self.get_data(path)
+        self.data = self.get_data(self.path)
 
         self.nt = self.data.attrs['nt']
         self.ns = self.data.attrs['ns']

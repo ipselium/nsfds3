@@ -106,7 +106,7 @@ def secs_to_dhms(secs):
     h = f'{dhms.hour}:'
     m = f'{dhms.minute:02}:'
     s = f'{dhms.second:02}:'
-    ms = f'{str(dhms.microsecond)[:2]}'
+    ms = f'{dhms.microsecond // 10000:02}'
 
     return (year if dhms.year == 2 else years if dhms.year > 2 else '') + \
            (month if dhms.month == 2 else months if dhms.month > 2 else '') + \

@@ -48,20 +48,21 @@ def create_geometry(shape, origins, sizes, bc=None):
     return obstacles
 
 
+class _AllCases:
+    """Descriptor returning the list of all the test cases."""
+
+    def __get__(self, instance, cls):
+        methods = [getattr(cls, m) for m in dir(cls)
+                   if not m.startswith(('_', 'all', 'curv', 'evolution'))]
+        return [m for m in methods if type(m) == FunctionType]
+
+
 class TestCases:
     """
     Collection of obstacles arangments and curvilinear transformations.
     """
 
-    @classmethod
-    @property
-    def all(cls):
-        methods = dir(cls)
-        methods.remove('all')
-        return [getattr(cls, m) for m in methods
-                if not m.startswith('_') and not m.startswith('curv')
-                and not m.startswith('evolution') and
-                type(getattr(cls, m)) == FunctionType]
+    all = _AllCases()
 
     @staticmethod
     def empty(shape, stencil=11):
