@@ -200,7 +200,7 @@ class Box:
             raise ValueError('Object must be into the domain')
 
     def _set_bc(self):
-        """Set bc. Will be len(origin) * 'W' by default."""
+        """Set bc. Nothing is imposed on the faces by default ('.')."""
         self.bc = '..' * self.ndim if not self.bc else self.bc.upper()
 
     def _set_rn(self):
@@ -345,8 +345,12 @@ class Cuboid(Box):
 
 
 class Obstacle(Cuboid):
-    """Specialization of Cuboid objects to describe an Obstacle.
+    """Specialization of Cuboid objects to describe an Obstacle. Its faces are walls ('W') by default.
         See :py:class:`nsfds3.cpgrid.geometry.Box` and :py:class:`nsfds3.cpgrid.geometry.Cuboid` for further details."""
+
+    def _set_bc(self):
+        """Set bc. Without boundary condition on its faces, the simulation would diverge."""
+        self.bc = 'WW' * self.ndim if not self.bc else self.bc.upper()
 
 
 class Bounds(Cuboid):

@@ -1867,5 +1867,51 @@ class Graphics(unittest.TestCase):
                     self.assertGreater((cfg.files.directory / f'test_{view}.mkv').stat().st_size, 1000)
 
 
+
+class TestObstacleDefaults(unittest.TestCase):
+    """An obstacle created without boundary conditions had no wall: the simulation diverged."""
+
+    def test_faces_are_walls(self):
+        for ndim in (2, 3):
+            obs = Obstacle((20, ) * ndim, (11, ) * ndim, env=(60, ) * ndim)
+            self.assertEqual(obs.bc, 'WW' * ndim)
+            self.assertEqual({f.bc for f in obs.faces}, {'W'})
+        self.assertEqual(Obstacle((20, 20), (11, 11), env=(60, 60), bc='wvww').bc, 'WVWW')
+
+    def test_same_mesh_as_explicit_walls(self):
+        shape = 64, 64
+        meshes = [CartesianGrid(shape, steps=(1., 1.), bc='WWWW', obstacles=[Obstacle((24, 24), (15, 15), env=shape, **bc)])
+                  for bc in ({}, {'bc': 'WWWW'})]
+        faces = [[(f.side, f.bc, f.origin, f.size) for f in msh.obstacles.faces] for msh in meshes]
+        self.assertEqual(*faces)
+
+
+@unittest.skipUnless(hasattr(cfdtd, 'thread_counts'), 'libfds > 1.2.1 is needed')
+class TestThreadLimits(unittest.TestCase):
+    """OMP_NUM_THREADS and the affinity of the process were ignored: all the processors were tried."""
+
+    def counts(self, limit=None, before='pass'):
+        env = {k: v for k, v in os.environ.items() if not k.startswith('OMP_')} | ({'OMP_NUM_THREADS': str(limit)} if limit else {})
+        code = f'import os; {before}; from libfds import cfdtd; print(*cfdtd.thread_counts())'
+        output = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, check=True).stdout
+        return [int(n) for n in output.split()]
+
+    def test_omp_num_threads(self):
+        count = os.cpu_count()
+        for limit, expected in ((1, [1]), (2, [1, 2]), (3, [1, 2, 3]), (4, [1, 2, 4])):
+            if limit < count:
+                with self.subTest(limit=limit):
+                    self.assertEqual(self.counts(limit), expected)
+
+    def test_no_limit(self):
+        self.assertEqual(self.counts(before='os.cpu_count = lambda: 1'), [1])
+        if not hasattr(os, 'sched_getaffinity') or len(os.sched_getaffinity(0)) == os.cpu_count():
+            self.assertEqual(self.counts(), [1, *range(2, os.cpu_count(), 2)])
+
+    @unittest.skipUnless(hasattr(os, 'sched_setaffinity') and os.cpu_count() > 2, 'Linux only')
+    def test_affinity(self):
+        self.assertEqual(self.counts(before='os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])'), [1, 2])
+
+
 if __name__ == '__main__':
     unittest.main()
