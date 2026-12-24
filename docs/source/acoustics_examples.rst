@@ -132,6 +132,18 @@ Configuration: :download:`letters.conf <examples/acoustics/letters.conf>`
 
    <video src="_static/letters.mp4" width="100%" controls loop muted></video>
 
+Curved and inclined obstacles
+-----------------------------
+
+A harmonic source in front of a circle, an inclined ellipse, a square with rounded corners, a free curve, and an L with sharp corners. The grid is cartesian and ignores
+them: their walls pass between its points (option `immersed`). The wavelength is 25 points. The method and its accuracy are described in :doc:`immersed_walls`.
+
+Configuration: :download:`immersed.conf <examples/acoustics/immersed.conf>`
+
+.. raw:: html
+
+   <video src="_static/immersed.mp4" width="100%" controls loop muted></video>
+
 Losses and absorbing materials
 ==============================
 

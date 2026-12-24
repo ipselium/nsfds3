@@ -45,6 +45,7 @@ from nsfds3.cpgrid import CartesianGrid, CurvilinearGrid, Obstacle, TestCases, b
 from nsfds3.cpgrid.utils import GridError
 from nsfds3.graphics import MPLViewer
 from nsfds3.materials import Air
+from nsfds3.graphics.graphics import PlyViewer
 from nsfds3.solver import CfgSetup, CustomInitialConditions, FDTD
 from nsfds3.solver.atmosphere import interpolate
 from nsfds3.solver.averages import Averages, weights
@@ -53,6 +54,7 @@ from nsfds3.solver.impedance import Material
 from nsfds3.solver.relaxation import attenuation, relaxation_frequencies
 from nsfds3.solver.sources import Source
 from nsfds3.solver.walls import derivative, half_order
+from nsfds3.solver.immersed import Shape, extrapolation
 from nsfds3.utils import Hdf5Wrapper, misc
 from nsfds3.utils.fdutils import fd_coefficients
 
@@ -2755,6 +2757,152 @@ class StratifiedAtmosphere(unittest.TestCase):
         for wrong in ('celerity=((0., 340.), (0., 300.))\n', 'celerity="missing.dat"\n', 'window velocity=300.\n', 'gravity=9.81\nshock strength=2.\n'):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 self.fdtd(atmosphere=wrong, run=False)
+
+
+class ImmersedObstacles(unittest.TestCase):
+    """Option `immersed`: rigid obstacles that do not coincide with the grid."""
+
+    CIRCLE = "immersed=[{'circle': 0.1653, 'center': (0.0023, 0.0041)}]\n"
+
+    def fdtd(self, immersed=CIRCLE, shape=(100, 90), bc='WWWW', geometry='', solver='', sources='on=False\n', nt=200, directory=None, extra='', run=True, resume=False):
+        cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps=(0.01, 0.01)\norigin={tuple(s // 2 for s in shape)}\nbc={bc}\nbz grid points=30\nbz stretch factor=1\n{immersed}{geometry}'
+                       f'[solver]\nnt={nt}\nns={nt}\nviscous fluxes=False\nresume={resume}\n{solver}[sources]\n{sources}{extra}', directory)
+        fdtd = FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
+        if run:
+            fdtd.run()
+        return fdtd
+
+    def test_exact_solution(self):
+        """Harmonic source close to a cylinder, against the series of Bessel and Hankel functions."""
+        steps, waves = 22, {}
+        source = "origin=((68, 119), )\nS0=(1., )\nBx=(0.026, )\nBy=(0.026, )\nevolution=(1560.14, )\n"
+        for immersed in ('', self.CIRCLE):
+            fdtd = self.fdtd(immersed, (221, 221), 'AAAA', solver=f'vorticity=False\nshock capture=False\n', sources=source, nt=800, run=False)
+            omega, total = 2 * np.pi * 1560.14, 0
+            count = round(4 / 1560.14 / fdtd.cfg.dt)
+            for it in range(1, 801):
+                fdtd.cfg.sol.it = it
+                fdtd._eulerian_fluxes()
+                fdtd._selective_filter()
+                if it > 800 - count:
+                    total = total + (np.asarray(fdtd.csolver.p) - fdtd.cfg.tp.p0) * np.exp(-1j * omega * it * fdtd.cfg.dt) / count
+            waves[bool(immersed)] = total
+
+        def hankel(n, z):
+            return jv(n, z) - 1j * yv(n, z)
+
+        k, a = omega / fdtd.cfg.tp.c0, 0.1653
+        x, y = np.meshgrid(fdtd.msh.x, fdtd.msh.y, indexing='ij')
+        distance = np.hypot(x - x[68, 119], y - y[68, 119])
+        r, theta = np.hypot(x - 0.0023, y - 0.0041), np.arctan2(y - 0.0041, x - 0.0023)
+        zone = (r > a + 0.01) & (abs(x) < 0.65) & (abs(y) < 0.65) & (distance > 0.18)
+        incident = hankel(0, k * distance[zone])
+        amplitude = incident.conj() @ waves[False][zone] / (abs(incident)**2).sum()
+        far, angle = r[68, 119], theta[68, 119]
+        exact = -amplitude * sum((1 + (n > 0)) * jvp(n, k * a) / (jvp(n, k * a) - 1j * yvp(n, k * a)) * hankel(n, k * far) *
+                                 hankel(n, k * r[zone]) * np.cos(n * (theta - angle))[zone] for n in range(30))
+        error = np.linalg.norm((waves[True] - waves[False])[zone] - exact) / np.linalg.norm(exact)
+        self.assertLess(error, 0.035)
+
+    def test_nothing_happens(self):
+        """Without sources, the fluid remains at rest around all the shapes."""
+        shapes = ("{'ellipse': (0.2, 0.1), 'angle': 20.}", "{'polygon': ((-0.2, -0.2), (0.2, -0.2), (0.2, 0.0), (0.0, 0.0), (0.0, 0.2), (-0.2, 0.2))}",
+                  "{'polygon': ((-0.2, -0.1), (-0.2, 0.1), (0.2, 0.1), (0.2, -0.1)), 'rounding': 0.03}")
+        for shape in shapes:
+            with self.subTest(shape=shape):
+                fdtd = self.fdtd(f'immersed={shape}\n')
+                self.assertLess(abs(np.asarray(fdtd.csolver.p) - fdtd.cfg.tp.p0).max(), 1e-5)
+                self.assertLess(abs(np.asarray(fdtd.csolver.wz)).max(), 1e-5)
+
+    def test_pulse_in_a_closed_box(self):
+        """The noise does not grow, the mass is kept, there is no vorticity, and the shock capture ignores the obstacle."""
+        source = 'origin=((20, 20), )\nS0=(100., )\nBx=(0.04, )\nBy=(0.04, )\n'
+        fields = []
+        for capture in (True, False):
+            fdtd = self.fdtd(solver=f'shock capture={capture}\n', sources=source, nt=3000)
+            p, r, fluid = np.asarray(fdtd.csolver.p) - fdtd.cfg.tp.p0, np.asarray(fdtd.csolver.r) - fdtd.cfg.tp.rho0, fdtd.immersed.fluid
+            r[[0, -1]] /= 2             # Half cells on the sides
+            r[:, [0, -1]] /= 2
+            self.assertLess(abs(p[fluid]).max(), 60)
+            self.assertLess(abs(np.asarray(fdtd.csolver.wz))[fluid].max(), 0.1 * abs(p[fluid]).max() / (fdtd.cfg.tp.rho0 * fdtd.cfg.tp.c0 * 0.01))
+            start = 100 * np.pi * 0.04**2 / np.log(2) / fdtd.cfg.tp.c0**2
+            self.assertLess(abs(r[fluid].sum() * 1e-4 / start - 1), 0.015)
+            fields.append(p[fluid])
+        self.assertLess(np.linalg.norm(fields[0] - fields[1]) / np.linalg.norm(fields[1]), 0.05)
+
+    def test_weights(self):
+        """Polynomials of order 2 that satisfy the conditions of the wall are extrapolated exactly."""
+        rng = np.random.default_rng(0)
+        x, y, position = rng.uniform(0.2, 4, 18), rng.uniform(-3, 3, 18), -1.3
+        normal, tangential, wall, pressure, factor = extrapolation(x, y, position, False)
+        self.assertAlmostEqual(normal @ (2 * x - y + 0.3 * x**2 + x * y - y**2), 2 * position + 0.3 * position**2)
+        self.assertAlmostEqual(tangential @ (3 + x - y + x**2), 3 + position + position**2)
+        self.assertAlmostEqual(wall @ (3 + x - y + x**2), 3)
+        slope = 0.7
+        self.assertAlmostEqual(pressure @ (5 + slope * x + 2 * y - x**2) + slope * factor, 5 + slope * position - position**2)
+
+    def test_contours(self):
+        square = ((0, 0), (0, 2), (2, 2), (2, 0))       # Clockwise
+        for values, area, length in (({'circle': 2.}, 4 * np.pi, 4 * np.pi), ({'polygon': square}, 4, 8), ({'polygon': square, 'rounding': 0.5, 'angle': 30.}, 4 - 0.25 * (4 - np.pi), 4 + np.pi),
+                                     ({'curve': [(np.cos(t), np.sin(t)) for t in np.arange(40) * np.pi / 20], 'center': (3., 1.)}, np.pi, 2 * np.pi)):
+            with self.subTest(values=values):
+                contour = Shape(values).contour(0.01)
+                (x0, y0, x1, y1), normal = contour[:, :4].T, contour[:, 4:6]
+                self.assertAlmostEqual((x0 * y1 - x1 * y0).sum() / 2, area, delta=2e-3)
+                self.assertAlmostEqual(contour[:, 9].sum(), length, delta=2e-3)
+                np.testing.assert_allclose(contour[:, 2:4], np.roll(contour[:, :2], -1, axis=0), atol=1e-12)
+                self.assertAlmostEqual(((x0 + x1) / 2 * (y1 - y0)).sum(), area, delta=2e-3)
+                self.assertLess(abs((np.column_stack([y1 - y0, x0 - x1]) / contour[:, 9:] - normal)).max(), 0.02)
+        np.testing.assert_allclose(Shape({'circle': 2.}).contour(0.01)[:, 8], 0.5, rtol=1e-4)
+
+    def test_file_and_resume(self):
+        """The configuration can be written, and a simulation continues with the same results."""
+        source = 'origin=((20, 20), )\nS0=(100., )\nBx=(0.04, )\nBy=(0.04, )\n'
+        whole = self.fdtd(sources=source, nt=60)
+        with tempfile.TemporaryDirectory() as directory:
+            half = self.fdtd(sources=source, nt=30, directory=directory)
+            path = pathlib.Path(directory) / 'copy.conf'
+            half.cfg.write(path)
+            copy = CfgSetup(path)
+            self.assertEqual(copy.geo, half.cfg.geo)
+            self.assertEqual(copy.geo.immersed.values, ({'circle': 0.1653, 'center': (0.0023, 0.0041)}, ))
+            self.assertTrue(half.msh.outlines)
+            second = self.fdtd(sources=source, nt=60, directory=directory, resume=True)
+        np.testing.assert_allclose(second.csolver.p, whole.csolver.p, rtol=1e-12)
+
+    def test_views(self):
+        fdtd = self.fdtd(nt=2)
+        with MPLViewer(fdtd.cfg) as viewer, mock.patch.object(plt, 'show'):
+            viewer.show(iteration=2)
+            self.assertTrue([patch for patch in plt.gcf().axes[0].patches if len(patch.get_xy()) > 50])
+        plt.close('all')
+        with mock.patch.object(plt, 'show'):
+            fdtd.msh.show()
+            self.assertTrue([patch for patch in plt.gcf().axes[0].patches if len(patch.get_xy()) > 50])
+        plt.close('all')
+        with mock.patch.object(go.Figure, 'show', autospec=True) as show:
+            PlyViewer(fdtd.msh).show()
+        self.assertIn('immersed 1', [trace.name for trace in show.call_args.args[0].data])
+
+    def test_errors(self):
+        circle = "immersed={'circle': 0.1, 'center': (%s, 0.)}\n"
+        for message, kwargs in (('sides', dict(immersed=circle % 0.35)), ('into the domain', dict(immersed=circle % 0.6)), ('absorbing', dict(immersed=circle % 0.2, bc='AAAA', geometry='bz stretch factor=2\n')),
+                                ('other ones', dict(immersed=circle % 0., geometry='obstacles=[((65, 40), (5, 5))]\n')), ('viscous', dict(solver='VSC')),
+                                ('thick', dict(immersed="immersed={'polygon': ((-0.2, 0), (0.2, 0), (0.2, 0.03), (-0.2, 0.03))}\n")),
+                                ('two obstacles', dict(immersed="immersed=[{'circle': 0.05}, {'circle': 0.05, 'center': (0.15, 0.)}]\n")),
+                                ('kind|one of', dict(immersed="immersed={'square': 1.}\n")), ('positive', dict(immersed="immersed={'circle': -1.}\n")),
+                                ('rounding', dict(immersed="immersed={'polygon': ((0, 0), (0.2, 0), (0.2, 0.2)), 'rounding': 0.2}\n")),
+                                ('probes', dict(extra='[probes]\nlocations=((50, 45), )\n')), ('flow', dict(extra='[flow]\nvelocity=(10., 0.)\n')), ('2d', dict(shape=(50, 50, 50), bc='WWWWWW'))):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                if kwargs.get('solver') == 'VSC':
+                    make_cfg(f'[geometry]\nshape=(100, 90)\nsteps=(0.01, 0.01)\norigin=(50, 45)\nbc=WWWW\n{self.CIRCLE}')
+                elif 'geometry' in kwargs and 'stretch' in kwargs['geometry']:
+                    cfg = make_cfg(f'[geometry]\nshape=(100, 90)\nsteps=(0.01, 0.01)\norigin=(50, 45)\nbc=AAAA\n{kwargs["immersed"]}[solver]\nviscous fluxes=False\n')
+                    FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
+                elif 'shape' in kwargs:
+                    make_cfg(f'[geometry]\nshape=(50, 50, 50)\nsteps=(0.01, 0.01, 0.01)\nbc=WWWWWW\n{self.CIRCLE}[solver]\nviscous fluxes=False\n')
+                else:
+                    self.fdtd(run=False, **kwargs)
 
 
 class TestObstacleDefaults(unittest.TestCase):

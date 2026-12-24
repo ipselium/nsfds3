@@ -53,6 +53,7 @@ from nsfds3.solver.averages import Averages
 from nsfds3.solver.flow import SIDES, Flow
 from nsfds3.solver.jet import Jet
 from nsfds3.solver.atmosphere import Atmosphere
+from nsfds3.solver.immersed import Immersed
 from nsfds3.solver.impedance import Impedance
 from nsfds3.materials import Air, Water
 from nsfds3.cpgrid import Obstacle, utils as cputils
@@ -266,7 +267,7 @@ class Geometry:
     def __init__(self, shape, steps=None, origin=None, bc=None, flat=None,
                  path=None, file=None, name=None, kwargs=None, curvname=None,
                  bz_n=20, bz_stretch_factor=2, bz_stretch_order=3, bz_filter_order=3.,
-                 stencil=11, force=False, free=True, obstacles=None, stretch=None):
+                 stencil=11, force=False, free=True, obstacles=None, stretch=None, immersed=None):
 
         self.stencil = stencil
         self.free = free
@@ -289,6 +290,7 @@ class Geometry:
         self._kwargs = kwargs if isinstance(kwargs, dict) else dict()
         self._curvname = curvname
 
+        self.immersed = immersed
         self._boxes = self._parse_boxes(obstacles)
         self._obstacles = None
         self._update_obstacles()
@@ -384,6 +386,20 @@ class Geometry:
     def boxes(self, value):
         self._boxes = self._parse_boxes(value)
         self._update_obstacles()
+
+    @property
+    def immersed(self):
+        """Obstacles that do not coincide with the grid. See :py:class:`nsfds3.solver.immersed.Immersed`."""
+        return self._immersed
+
+    @immersed.setter
+    def immersed(self, value):
+        self._immersed = value if isinstance(value, Immersed) else Immersed(value)
+
+    @property
+    def outlines(self):
+        """Contours of the immersed obstacles, in meters: sequence of arrays of points (x, y)."""
+        return self.immersed.outlines(0.4 * min(self.steps))
 
     @property
     def flat(self):
@@ -557,7 +573,7 @@ class Geometry:
 
         attrs = ['shape', 'steps', 'origin', 'bc', 'obstacles',
                  'bz_n', "bz_stretch_factor", "bz_stretch_order", 'bz_filter_order',
-                 "stencil", "curvfunc", "stretch"]
+                 "stencil", "curvfunc", "stretch", "immersed"]
 
         return misc.are_equals(self, other, attrs)
 
@@ -579,6 +595,8 @@ class Geometry:
             s += f'\n\t- Buffer zone         : {self.bz_n} grid points'
         if self.obstacles:
             s += f"\n\t- Obstacles           : {self.obstacles}"
+        if self.immersed:
+            s += f"\n\t- Immersed obstacles  : {self.immersed}"
         if hasattr(self, 'curvfunc'):
             s += f"\n\t- Curvilinear         : {self.curvfunc}"
 
@@ -735,6 +753,7 @@ class CfgSetup:
         name                        -> self.geo.name = None
         kwargs                      -> self.geo.kwargs = None
         obstacles                   -> self.geo.boxes = ()
+        immersed                    -> self.geo.immersed = ()
         curvname                    -> self.geo.curvname = None
         bc                          -> self.geo.bc = 'WWWWWW'
         shape                       -> self.geo.shape = (128, 96, 32)
@@ -921,6 +940,7 @@ class CfgSetup:
         cfg.set('geometry', 'name', str(self.geo.name))
         cfg.set('geometry', 'kwargs', str(self.geo.kwargs))
         cfg.set('geometry', 'obstacles', self._format_boxes(self.geo.boxes))
+        cfg.set('geometry', 'immersed', str(self.geo.immersed))
         cfg.set('geometry', 'curvname', str(self.geo.curvname))
         cfg.set('geometry', 'bc', str(self.geo._bc))
         cfg.set('geometry', 'shape', str(self.geo._shape))
@@ -1122,7 +1142,8 @@ class CfgSetup:
                             force=CFG_GEO.getboolean('force', False),
                             free=CFG_GEO.getboolean('free', True),
                             obstacles=CFG_GEO.getlit('obstacles', None),
-                            stretch=CFG_GEO.getlit('stretch', None))
+                            stretch=CFG_GEO.getlit('stretch', None),
+                            immersed=CFG_GEO.getlit('immersed', None))
 
         CFG_SOL = self._cfg['solver']
         les = CFG_SOL.getboolean('les', False)
@@ -1247,6 +1268,8 @@ class CfgSetup:
                     raise ValueError(f'atmosphere: not available with {name}')
             if self.atmosphere.window_velocity and {'left', 'right'} & set(self.geo.stretch or {}):
                 raise ValueError('atmosphere: the grid must be regular along x to follow the wave')
+
+        self.geo.immersed.check(self)
 
         CFG_PRB = self._cfg['probes']
         # Probes do not move with the domain: they can be beyond its initial position

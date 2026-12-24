@@ -28,6 +28,8 @@ Next version (not released yet)
 - New section `[flow]`: uniform flow, driving force, moving walls, and initial velocity can be described in the
   configuration file. See :doc:`tuto_config_file`.
 - New option `medium = water`: propagation in water, with the equation of Tait. See :doc:`tuto_config_file`.
+- New option `immersed`: curved or inclined obstacles that do not follow the grid, in 2d and without viscosity. It requires a version of **libfds** more recent
+  than 1.2.1. See :doc:`immersed_walls`.
 - New option `obstacles`: obstacles can be described in the configuration file, without python file.
 - The faces of an `Obstacle` created without `bc` are now walls (`W`), as documented. Nothing was imposed on them, and the simulation diverged.
 - The number of threads never exceeds `OMP_NUM_THREADS`, nor the number of processors given to the process (`taskset`, slurm...).

@@ -220,6 +220,9 @@ class MeshViewer:
 
         if kwargs.get('obstacles'):
             self.objects(*args, self.msh.obstacles, **kwargs.get('kwargs_obstacles'))
+            for outline in getattr(self.msh, 'outlines', ()):
+                # Opaque: some points inside these obstacles are only used by the schemes
+                ax.fill(*outline.T, facecolor='0.85', edgecolor='k', linewidth=1.5, zorder=100)
 
         if kwargs.get('domains'):
             self.objects(*args, self.msh.xdomains, **kwargs.get('kwargs_domains'))
@@ -775,6 +778,7 @@ class PlyViewer:
         self.shape = obj.shape
         self.ndim = len(self.shape)
         self.obstacles = obj.obstacles
+        self.outlines = getattr(obj, 'outlines', ())
         self.traces = []
 
         self.x = getattr(obj, 'x', _np.arange(self.shape[0]))
@@ -862,6 +866,10 @@ class PlyViewer:
         fig.add_traces(self._grid_traces(self.x, self.y))
         if self.obstacles and obstacles:
             fig.add_traces(self._object_traces(self.x, self.y, kind='obstacles'))
+        if obstacles:
+            for n, outline in enumerate(self.outlines, 1):
+                x, y = _np.concatenate([outline, outline[:1]]).T
+                fig.add_traces(_go.Scatter(x=x, y=y, name=f'immersed {n}', mode='lines', fill='toself', fillcolor='rgba(0, 0, 0, 0.1)', line={'color': 'rgba(0, 0, 0)'}))
         if domains:
             fig.add_traces(self._object_traces(self.x, self.y, kind='domains', bounds=bounds))
         fig.update_xaxes(title=r'$x \, [m]$',

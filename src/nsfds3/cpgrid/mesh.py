@@ -88,7 +88,10 @@ def build_mesh(cfg):
     if getattr(cfg.geo, 'curvfunc', None):
         return CurvilinearGrid.from_cfg(cfg)
 
-    return CartesianGrid.from_cfg(cfg)
+    msh = CartesianGrid.from_cfg(cfg)
+    if cfg.geo.immersed:
+        msh.outlines = cfg.geo.outlines     # Only used to draw them
+    return msh
 
 
 class CartesianGrid:

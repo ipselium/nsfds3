@@ -35,6 +35,7 @@ This file can contain the following entries.
    name = None|func_name             # Function name for geometry
    kwargs = None|{}                  # Keyword arguments of the geometry function
    obstacles = None|[...]            # Obstacles: (origin, size), ...
+   immersed = None|[...]             # Obstacles that do not follow the grid (2d): {'circle': 0.3, 'center': (1, 1)}, ...
    force = True|False                # Force grid building
    curvname = None|func_name         # Function name for curvilinear coordinates
    bc = AWPP                         # Boundary conditions. Must be a mix of AWP
@@ -367,6 +368,19 @@ size, both in grid points::
 
 In 3d, `origin` and `size` have 3 values. The lines following `obstacles` must be indented. These obstacles are added to those
 of the function `name` described below, if any. Wall sources need a python function.
+
+Curved or inclined obstacles
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In 2d and without viscosity, rigid obstacles do not have to follow the grid. They are described in meters, from the point `origin` of the grid::
+
+   [geometry]
+   immersed = [
+       {'circle': 0.3, 'center': (1.45, 1.95)},
+       {'ellipse': (0.55, 0.13), 'center': (1.65, 0.65), 'angle': -25},
+       ]
+
+`polygon` and `curve` are also available. The page :doc:`immersed_walls` describes the options, the conditions to satisfy, the method, and its accuracy.
 
 Custom obstacles and transformations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

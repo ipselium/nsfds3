@@ -49,6 +49,7 @@ from nsfds3.solver import CfgSetup, CustomInitialConditions
 from nsfds3.solver.atmosphere import AtmosphereDriver
 from nsfds3.solver.averages import Recorder
 from nsfds3.solver.flow import Driver
+from nsfds3.solver.immersed import ImmersedWalls
 from nsfds3.solver.jet import JetDriver
 from nsfds3.solver.les import Budget
 from nsfds3.solver.relaxation import Relaxation
@@ -124,6 +125,9 @@ class FDTD:
         if cfg.atmosphere and not hasattr(cfdtd.cFdtd2d, 'set_atmosphere'):
             raise RuntimeError('atmosphere: a more recent version of libfds is needed')
 
+        if cfg.geo.immersed and not hasattr(cfdtd.cFdtd2d, 'set_immersed'):
+            raise RuntimeError('immersed: a more recent version of libfds is needed')
+
         self._check_filter()
         self._check_cfl()
         self._check_boundary_layers()
@@ -145,6 +149,7 @@ class FDTD:
         # Initialize solver ()
         self.csolver = cFdtd(self.cfg, self.msh, ics=self.ics)
         self.atmosphere = AtmosphereDriver(cfg, msh, self.csolver, self.ics.has_old_fields) if cfg.atmosphere else None
+        self.immersed = self._init_immersed()
         self.driver = Driver(cfg.flow, msh, self.csolver, cfg.dt)
         self.walls = Walls(cfg, msh, self.csolver) if cfg.sol.losses or cfg.impedance else None
         self.jet = JetDriver(cfg, msh, self.csolver) if cfg.jet else None
@@ -167,6 +172,19 @@ class FDTD:
         # First values of the probes
         self._p_update_probes()
 
+    def _init_immersed(self):
+        """Obstacles that do not coincide with the grid."""
+        if not self.cfg.geo.immersed:
+            return None
+        self.cfg.geo.immersed.check(self.cfg)
+        self.msh.outlines = self.cfg.geo.outlines
+        walls = ImmersedWalls(self.cfg, self.msh)
+        for probe in self.cfg.prb if self.cfg.prb else ():
+            if not walls.fluid[tuple(probe)]:
+                raise ValueError(f'probes: {tuple(probe)} is inside an immersed obstacle')
+        self.csolver.set_immersed(walls.arrays)
+        return walls
+
     @classmethod
     def from_cfg(cls, cfg):
         if isinstance(cfg, (str, _pathlib.Path)):
@@ -186,7 +204,7 @@ class FDTD:
         The measured limit is about 0.4 on a regular 2d grid, 0.55 on distorted grids, and 0.6 in 3d.
         """
         strength = self.cfg.sol.xnu_n if self.cfg.sol.flt else 0
-        if not self.quiet and len(self.msh.obstacles) and strength < ratio * self.cfg.sol.cfl:
+        if not self.quiet and (len(self.msh.obstacles) or self.cfg.geo.immersed) and strength < ratio * self.cfg.sol.cfl:
             print('[bold bright_magenta]Warning : selective filter may be too weak to be stable near the obstacles.\n'
                   f'Set `selective filter n-strength` to at least {ratio * self.cfg.sol.cfl:.2f}, or reduce `cfl`.')
 
