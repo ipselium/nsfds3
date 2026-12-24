@@ -314,6 +314,26 @@ and must therefore have a length that is twice the dimension of the geometry
 (4 boundary conditions in 2d and 6 in 3d). If a periodic condition is specified 
 on a side, it **must also be specified** on the opposite side.
 
+Instead of these parameters, one can give the size of the domain in meters and the highest frequency of the waves::
+
+   [geometry]
+   bc = AWWW
+   size = 4., 2.                     # Useful size in meters, without the absorbing zones
+   frequency = 1000                  # Highest frequency [Hz]
+   points per wavelength = 20        # Default value
+
+   [sources]
+   positions = ((0.5, 1.), )         # Instead of `origin`, in meters
+
+   [probes]
+   positions = ((3., 1.), )          # Instead of `locations`
+
+   [solver]
+   duration = 0.02                   # Instead of `nt`, in seconds
+
+The steps are the same along all axes. The absorbing zones are added around the domain, and the point (0, 0) is its bottom left corner. The first dimension is exactly that of
+`size`, the other ones are rounded to one step. `steps` can be given instead of `frequency`. `positions` and `duration` are also available without `size`.
+
 At least 11 points, walls included, are required between two obstacles, or between an obstacle
 and a boundary. An error is raised otherwise.
 
@@ -380,7 +400,7 @@ In 2d and without viscosity, rigid obstacles do not have to follow the grid. The
        {'ellipse': (0.55, 0.13), 'center': (1.65, 0.65), 'angle': -25},
        ]
 
-`polygon` and `curve` are also available. The page :doc:`immersed_walls` describes the options, the conditions to satisfy, the method, and its accuracy.
+`polygon` and `curve` are also available. They can move, with the key `motion`: `{'circle': 0.3, 'motion': {'velocity': (0., 30.), 'start': 0.01}}`. The page :doc:`immersed_walls` describes the options, the conditions to satisfy, the method, and its accuracy.
 
 Custom obstacles and transformations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

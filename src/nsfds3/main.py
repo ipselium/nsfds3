@@ -33,11 +33,14 @@ import sys
 import pathlib
 import argparse
 from rich import print
+from rich.markup import escape
 from nsfds3.cpgrid import build_mesh
 from nsfds3.solver import CfgSetup, FDTD
 from nsfds3.utils import get_objects, headers, probes_to_wavfile
 from nsfds3.utils.files import set_extension
 from nsfds3.graphics import MPLViewer
+from nsfds3.graphics.preview import preview
+from nsfds3.solver.immersed import PlacementError
 
 
 def parse_args():
@@ -132,7 +135,10 @@ def show(args, cfg, msh):
         print(cfg)
 
     elif args.show_command == 'grid':
-        msh.show()
+        if cfg.geo.immersed and len(msh.shape) == 2:
+            preview(cfg, msh)
+        else:
+            msh.show()
 
     elif args.show_command == 'domains':
         msh._computation_domains.show(domains=True)
@@ -245,7 +251,11 @@ def main():
 
     if args.command:
         msh = build_mesh(cfg)
-        globals()[args.command](args, cfg, msh)
+        try:
+            globals()[args.command](args, cfg, msh)
+        except PlacementError as error:
+            print(f'[bold red]{escape(str(error))}[/]\n\n`nsfds3 show grid` draws the obstacles and their trajectories.')
+            sys.exit(1)
     else:
         print('Must specify an action among solve/make/show/loop')
         print('See nsfds3 -h for help')

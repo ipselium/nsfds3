@@ -18,6 +18,8 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.spatial import cKDTree
 
+from nsfds3.solver.motion import Motion
+
 
 STEP = 0.4          # Length of the segments of the contours (in grid steps, as below)
 CLOSE = 0.2         # Points of the fluid that are closer to the wall are extrapolated too
@@ -27,6 +29,10 @@ MARGIN = 11         # Smallest distance to the other walls, to the sides and to 
 HOLLOW = 6          # Hollows of a smaller radius are treated as inner corners: there, small eddies would grow slowly
 CORNER = 4          # Size of the zone around inner corners where the fluid is at rest beyond the wall
 THICKNESS = 5       # Smallest thickness of an obstacle
+FAR = 14            # Same as MARGIN between a moving obstacle and everything but the other immersed ones: mass is balanced up to 8 points from it
+FASTEST = 0.5       # Largest Mach number of the walls
+TABLE = 11          # Distance up to which the closest segment of a moving wall is tabulated
+STAGES = np.array([0, 0.1179799016288171, 0.1846469664944847, 0.24662360430958788, 0.3318395427356208, 0.5, 1.])     # Runge-Kutta algorithm of libfds
 
 
 def smooth_contour(points, step):
@@ -94,16 +100,17 @@ class Shape:
     - `center`: position of its origin (0, 0), in the coordinates of the grid
     - `angle`: rotation around this origin, in degrees
     - `rounding`: radius of the corners of a polygon. They are sharp by default
+    - `motion`: imposed motion of its origin, and rotation around it. See :py:class:`nsfds3.solver.motion.Motion`
     """
 
     KINDS = ('circle', 'ellipse', 'polygon', 'curve')
 
-    def __init__(self, values):
+    def __init__(self, values, file=None):
         kinds = [name for name in self.KINDS if name in values] if isinstance(values, dict) else []
         if len(kinds) != 1:
             raise ValueError("immersed: a shape must be given as {'circle': 0.1, 'center': (0., 0.)}, with one of: " + ', '.join(self.KINDS))
         self.values, self.kind = values, kinds[0]
-        allowed = {self.kind, 'center', 'angle'} | ({'rounding'} if self.kind == 'polygon' else set())
+        allowed = {self.kind, 'center', 'angle', 'motion'} | ({'rounding'} if self.kind == 'polygon' else set())
         if set(values) - allowed:
             raise ValueError(f'immersed: {", ".join(map(str, set(values) - allowed))} can not be used with {self.kind}')
 
@@ -112,6 +119,7 @@ class Shape:
         self.center = self._numbers('center', values.get('center', (0., 0.)), (2, ))
         self.angle = float(self._numbers('angle', values.get('angle', 0.), ()))
         self.rounding = float(self._numbers('rounding', values.get('rounding', 0.), ()))
+        self.motion = Motion(values['motion'], file) if values.get('motion') is not None else None
         if self.rounding < 0 or size is not None and np.any(self.size <= 0):
             raise ValueError(f'immersed: dimensions of a {self.kind} must be positive')
         if size is None:
@@ -137,8 +145,15 @@ class Shape:
             raise ValueError(f'immersed: {name} is not valid')
         return value
 
-    def contour(self, step):
-        """Segments of the contour, counterclockwise, in meters. See `smooth_contour`."""
+    def pose(self, t, dt):
+        """Position (x, y, angle) and its first and second derivatives, for each time: array of shape (3, 3, number of times). Angles are in radians."""
+        t = np.atleast_1d(t)
+        values = self.motion(t, dt) if self.motion else np.zeros((3, 3, len(t)))
+        values[0] += np.append(self.center, np.radians(self.angle))[:, None]
+        return values
+
+    def local_contour(self, step):
+        """Segments of the contour, counterclockwise, in meters, before its translation and its rotation. See `smooth_contour`."""
         if self.kind in ('circle', 'ellipse'):
             t = 2 * np.pi * np.arange(256) / 256
             contour = smooth_contour(np.column_stack([np.cos(t), np.sin(t)]) * self.size, step)
@@ -146,10 +161,15 @@ class Shape:
             contour = smooth_contour(self.size, step)
         else:
             contour = polygon_contour(self.size, self.rounding, step)
-        c, s = np.cos(np.radians(self.angle)), np.sin(np.radians(self.angle))
+        return contour
+
+    def contour(self, step, position=None):
+        """Segments of the contour in the grid. Position: (x, y, angle in radians), initial one by default."""
+        *center, angle = (*self.center, np.radians(self.angle)) if position is None else position
+        contour, c, s = self.local_contour(step), np.cos(angle), np.sin(angle)
         for i in range(0, 8, 2):
             contour[:, i:i + 2] = contour[:, i:i + 2] @ np.array([[c, s], [-s, c]])
-        contour[:, :4] += np.tile(self.center, 2)
+        contour[:, :4] += np.tile(center, 2)
         return contour
 
 
@@ -160,14 +180,16 @@ class Immersed:
     ----------
     values: dict, or sequence of dict
         Shapes. See :py:class:`Shape`
+    file: pathlib.Path, optional
+        Python file that contains the functions given by `motion`
     """
 
-    def __init__(self, values=None):
+    def __init__(self, values=None, file=None):
         values = () if values is None else (values, ) if isinstance(values, dict) else values
         if not isinstance(values, (tuple, list)):
             raise ValueError('immersed: a sequence of shapes is expected')
         self.values = tuple(values)
-        self.shapes = [Shape(value) for value in self.values]
+        self.shapes = [Shape(value, file) for value in self.values]
 
     def __bool__(self):
         return bool(self.shapes)
@@ -179,9 +201,14 @@ class Immersed:
     def __repr__(self):
         return '[\n' + ''.join(f'{value},\n' for value in self.values) + ']' if self else 'None'
 
-    def outlines(self, step):
-        """Points of each contour, in meters."""
-        return [shape.contour(step)[:, :2] for shape in self.shapes]
+    @property
+    def moving(self):
+        """Report whether some obstacles move."""
+        return any(shape.motion for shape in self.shapes)
+
+    def outlines(self, step, t=0., dt=None):
+        """Points of each contour, in meters, at the time t (s)."""
+        return [shape.contour(step, shape.pose(t, dt)[0, :, 0] if t and shape.motion else None)[:, :2] for shape in self.shapes]
 
     def check(self, cfg):
         """Check that the other options can be used with these obstacles."""
@@ -220,6 +247,13 @@ def nearest(contour, points):
     return sign * distance, foot, normal, np.where(corner, 0., contour[index, 8]), corner & (sign < 0)
 
 
+def hollows(contour):
+    """Points of a contour, in grid steps, that are inner corners or too rounded hollows."""
+    after = np.roll(contour, -1, axis=0)
+    turn = contour[:, 6] * after[:, 5] - contour[:, 7] * after[:, 4]
+    return np.vstack([contour[turn < -0.05, 2:4], contour[contour[:, 8] < -1 / HOLLOW, :2]])
+
+
 def extrapolation(x, y, position, inner):
     """Weights of the points of the fluid that give the values at a ghost, on the normal of the wall.
 
@@ -252,6 +286,186 @@ def extrapolation(x, y, position, inner):
     return normal, tangential, wall, pressure, scale * (position - pressure @ x)
 
 
+def regular_part(axis, step, center):
+    """First and last points of the part of an axis whose steps are constant, around `center`, or None."""
+    axis = np.asarray(axis)
+    regular = np.append(abs(np.diff(axis) - step) <= 1e-6 * step, False)
+    n = int(np.clip(np.searchsorted(axis, center, side='right') - 1, 0, len(axis) - 2))
+    if not regular[n]:                      # In an absorbing zone: closest regular part
+        found = np.flatnonzero(regular)
+        if not len(found):
+            return None
+        n = int(found[abs(found - n).argmin()])
+    breaks = np.flatnonzero(~regular)
+    before = breaks[breaks < n]
+    return int(before[-1]) + 1 if len(before) else 0, int(breaks[breaks > n][0])
+
+
+class PlacementError(ValueError):
+    """Immersed obstacles are not where they should be."""
+
+
+class Problem:
+    """What prevents a simulation with immersed obstacles.
+
+    Attributes
+    ----------
+    kind: str
+        side, grid, obstacles, thickness, faces, speed, corners, or steps
+    message: str
+        What is wrong, and what to do
+    shapes: tuple of int
+        Numbers of the obstacles, from 0
+    time: float or None
+        First time at which it occurs, in s
+    """
+
+    def __init__(self, kind, message, shapes=(), time=None):
+        self.kind, self.message, self.shapes, self.time = kind, message, tuple(shapes), time
+
+    def __str__(self):
+        return self.message
+
+
+class Placement:
+    """Positions of the immersed obstacles during the whole simulation, and what is wrong with them.
+
+    Parameters
+    ----------
+    cfg: CfgSetup
+        Configuration of the simulation
+    msh: CartesianGrid
+        Grid
+
+    Attributes
+    ----------
+    times: array
+        Times at which positions are checked: obstacles move by one grid step at most between two of them
+    points: list of array
+        Points of each contour at these times, in meters: shape (number of times, number of points, 2)
+    problems: list of Problem
+        Everything that is wrong
+    """
+
+    SIDES = (('left', 'right'), ('bottom', 'top'))
+
+    def __init__(self, cfg, msh):
+        self.shapes, self.step, self.problems = cfg.geo.immersed.shapes, min(msh.steps), []
+        self.c0 = cfg.tp._c0 if cfg.tp.norm else cfg.tp.c0
+        self._sample(np.arange(cfg.sol.nt + 1) * cfg.seconds, cfg.seconds)
+        if abs(msh.steps[0] - msh.steps[1]) > 1e-6 * self.step:
+            self._add('steps', 'steps must be the same along x and y')
+            return
+        for n, shape in enumerate(self.shapes):
+            self._check_shape(n, shape)
+            self._check_sides(n, shape, msh, cfg.geo.bc)
+            self._check_boxes(n, shape, msh)
+            for other in range(n):
+                self._check_pair(other, n)
+
+    def check(self):
+        """Raise an error if something is wrong."""
+        if self.problems:
+            raise PlacementError('immersed: ' + '\n          '.join(map(str, self.problems)))
+
+    def _add(self, kind, message, *shapes, time=None):
+        self.problems.append(Problem(kind, message, shapes, time))
+
+    def _name(self, n):
+        return f'obstacle {n + 1} ({self.shapes[n].kind})' if len(self.shapes) > 1 else f'the {self.shapes[n].kind}'
+
+    def _when(self, n):
+        """Text that describes a time."""
+        return f' at t = {1e3 * self.times[n]:.3g} ms' if n else ''
+
+    def _sample(self, t, dt):
+        """Positions to check."""
+        paths, contours, distance, self.speeds = [], [], np.zeros(len(t)), []
+        for shape in self.shapes:
+            path, contour = shape.pose(t, dt), shape.local_contour(STEP * self.step)
+            radius = np.hypot(*contour[:, :2].T).max()
+            self.speeds.append((np.hypot(path[1, 0], path[1, 1]) + radius * abs(path[1, 2])).max())
+            distance = np.maximum(distance, np.append(0, np.cumsum(np.hypot(*np.diff(path[0, :2])) + radius * abs(np.diff(path[0, 2])))))
+            paths.append(path[0])
+            contours.append(contour)
+        count = min(int(distance[-1] / self.step) + 1, 5000)
+        chosen = np.unique(np.append(np.searchsorted(distance, np.linspace(0, distance[-1], count + 1)[:-1]), len(t) - 1)) if distance[-1] else np.array([0])
+        self.times, self.points, self.turns = t[chosen], [], [np.ptp(path[2]) > 1e-9 for path in paths]
+        self.paths = [path[:, chosen] for path in paths]
+        for contour, path in zip(contours, self.paths):
+            x, y = contour[:, :2].T
+            c, s = np.cos(path[2])[:, None], np.sin(path[2])[:, None]
+            self.points.append(np.stack([path[0][:, None] + c * x - s * y, path[1][:, None] + s * x + c * y], -1))
+
+    def _margin(self, n):
+        return FAR if self.shapes[n].motion else MARGIN
+
+    def _check_shape(self, n, shape):
+        """Thickness, distance between the faces, velocity, and corners."""
+        name = self._name(n)
+        if self.speeds[n] > FASTEST * self.c0:
+            self._add('speed', f'{name} moves at Mach {self.speeds[n] / self.c0:.2f}. It must be lower than {FASTEST}', n)
+        if shape.kind == 'polygon' and not shape.rounding and self.turns[n]:
+            self._add('corners', f'{name} turns, and its sharp corners are not accurate. Use `rounding`', n)
+        contour = shape.local_contour(STEP * self.step)
+        middle, normal = (contour[:, :2] + contour[:, 2:4]) / 2, contour[:, 4:6]
+        pairs = cKDTree(middle).query_pairs(MARGIN * self.step, output_type='ndarray').reshape(-1, 2)
+        pairs = pairs[(normal[pairs[:, 0]] * normal[pairs[:, 1]]).sum(1) < -0.7]
+        gap = middle[pairs[:, 1]] - middle[pairs[:, 0]]
+        way, size = (gap * normal[pairs[:, 0]]).sum(1), np.hypot(*gap.T)
+        thickness, hole = size[way < 0].min(initial=np.inf), size[way > 0].min(initial=np.inf)
+        if thickness < THICKNESS * self.step:
+            self._add('thickness', f'{name} is {thickness:.3g} m thick: at least {THICKNESS} grid steps are needed. Refine the grid (steps of {thickness / THICKNESS:.2g} m), or make it thicker', n)
+        if hole < MARGIN * self.step:
+            self._add('faces', f'two faces of {name} are {hole:.3g} m from each other: at least {MARGIN} grid steps are needed. Refine the grid (steps of {hole / MARGIN:.2g} m)', n)
+
+    def _check_sides(self, n, shape, msh, bc):
+        """Distance to the sides of the domain and to the absorbing zones."""
+        points, margin = self.points[n], self._margin(n)
+        for i, axis in enumerate((np.asarray(msh.x), np.asarray(msh.y))):
+            part = regular_part(axis, self.step, points[0, :, i].mean())
+            if part is None:
+                self._add('side', 'the grid must be regular around the obstacles', n)
+                return
+            for k, (end, sign) in enumerate(zip(part, (1, -1))):
+                missing = margin * self.step - ((points[..., i] - axis[end]) * sign).min(1)
+                if missing.max() > 1e-6 * self.step:
+                    first = int((missing > 1e-6 * self.step).argmax())
+                    # Beyond the end of the regular part, steps grow: absorbing zone, or option `stretch`
+                    side = f'the {self.SIDES[i][k]} side of the domain' if end in (0, len(axis) - 1) else \
+                           f'the absorbing zone of the {self.SIDES[i][k]} side' if bc[2 * i + k] == 'A' else f'the stretched part of the grid on the {self.SIDES[i][k]} side'
+                    self._add('side', f'{self._name(n)} is too close to {side}{self._when(first)}: it lacks {missing.max():.2g} m '
+                              f'({margin} grid steps are needed, {margin * self.step:.3g} m)', n, time=self.times[first])
+
+    def _check_boxes(self, n, shape, msh):
+        """Distance to the obstacles that follow the grid."""
+        points, margin, axes = self.points[n], self._margin(n) * self.step, (np.asarray(msh.x), np.asarray(msh.y))
+        low, high = points.min(1), points.max(1)
+        for m, obstacle in enumerate(msh.obstacles, 1):
+            close = np.logical_and.reduce([(axes[i][first] <= high[:, i] + margin) & (axes[i][last] >= low[:, i] - margin) for i, (first, last) in enumerate(obstacle.cn)])
+            if close.any():
+                first = int(close.argmax())
+                self._add('grid', f'{self._name(n)} is too close to the obstacle {m} of the grid{self._when(first)}: {margin:.3g} m are needed ({self._margin(n)} grid steps)', n, time=self.times[first])
+
+    def _check_pair(self, a, b):
+        """Distance between two immersed obstacles."""
+        needed = (MARGIN + bool(self.shapes[a].motion or self.shapes[b].motion)) * self.step
+        still = not (self.shapes[a].motion or self.shapes[b].motion)
+        gaps = np.array([cKDTree(self.points[a][k]).query(self.points[b][k])[0].min() for k in range(1 if still else len(self.times))])
+        inside = [self._inside(self.points[a][0], self.points[b][0, 0]) or self._inside(self.points[b][0], self.points[a][0, 0])]
+        if gaps.min() < needed or inside[0]:
+            first, closest = 0 if inside[0] else int((gaps < needed).argmax()), int(gaps.argmin())
+            distance = 'overlap' if inside[0] else f'are only {gaps.min():.2g} m from each other{self._when(closest)}'
+            self._add('obstacles', f'obstacles {a + 1} and {b + 1} {distance}: at least {round(needed / self.step)} grid steps are needed between two obstacles, {needed:.3g} m', a, b, time=self.times[first])
+
+    @staticmethod
+    def _inside(contour, point):
+        """Report whether a point is inside a contour."""
+        (x, y), after = (contour - point).T, np.roll(contour - point, -1, axis=0)
+        turn = np.arctan2(x * after[:, 1] - y * after[:, 0], x * after[:, 0] + y * after[:, 1])
+        return abs(turn.sum()) > np.pi
+
+
 class ImmersedWalls:
     """Points of the grid that describe the immersed walls, and their coefficients.
 
@@ -273,10 +487,8 @@ class ImmersedWalls:
     def __init__(self, cfg, msh):
         self.shape = msh.shape
         self.step = min(msh.steps)
-        if abs(msh.steps[0] - msh.steps[1]) > 1e-6 * self.step:
-            raise ValueError('immersed: steps must be the same along x and y')
-        contours = [self._normalize(shape.contour(STEP * self.step), msh) for shape in cfg.geo.immersed.shapes]
-        self._check_shapes(contours)
+        Placement(cfg, msh).check()
+        contours = [self._normalize(shape.contour(STEP * self.step), (msh.x, msh.y)) for shape in cfg.geo.immersed.shapes]
 
         points = np.stack(np.meshgrid(*[np.arange(n) for n in self.shape], indexing='ij'), -1).reshape(-1, 2)
         distance, foot, normal = np.full(len(points), np.inf), np.zeros((len(points), 2)), np.zeros((len(points), 2))
@@ -290,9 +502,7 @@ class ImmersedWalls:
                 array[around[new]] = value[new]
 
         for contour in contours:
-            after = np.roll(contour, -1, axis=0)
-            turn = contour[:, 6] * after[:, 5] - contour[:, 7] * after[:, 4]
-            hollow = np.vstack([contour[turn < -0.05, 2:4], contour[contour[:, 8] < -1 / HOLLOW, :2]])
+            hollow = hollows(contour)
             if len(hollow):
                 inner |= cKDTree(hollow).query(foot)[0] < CORNER
 
@@ -326,45 +536,23 @@ class ImmersedWalls:
         self.arrays = {'near': np.flatnonzero(near), 'hx': widths[0][near], 'hy': widths[1][near], 'ghosts': ghosts, 'support': support, 'solid': solid,
                        'wn': weights[0], 'wt': weights[1], 'wb': weights[2], 'wp': weights[3], 'ws': entropy, 'geometry': geometry}
 
-    def _normalize(self, contour, msh):
+    def _normalize(self, contour, axes):
         """Contour in grid steps: the point (i, j) of the grid is at (i, j)."""
-        contour = contour.copy()
-        for i, axis in enumerate((msh.x, msh.y)):
-            axis = np.asarray(axis)
-            values = contour[:, [i, i + 2]]
-            if values.min() < axis[0] or values.max() > axis[-1]:
-                raise ValueError(f'immersed: obstacles must be into the domain, which goes from {axis[0]:.4g} to {axis[-1]:.4g} m along {"xy"[i]}')
-            first, last = np.searchsorted(axis, values.min()) - 1 - MARGIN, np.searchsorted(axis, values.max()) + MARGIN
-            if first < 0 or last > len(axis) - 1:
-                raise ValueError(f'immersed: at least {MARGIN} points are needed between an obstacle and the sides of the domain')
-            steps = np.diff(axis[first:last + 1])
-            if abs(steps - self.step).max() > 1e-6 * self.step:
-                raise ValueError(f'immersed: the grid must be regular around the obstacles, up to {MARGIN} points. They are too close to an absorbing zone, or `stretch` is used')
-            contour[:, [i, i + 2]] = first + (values - axis[first]) / self.step
-        for obstacle in msh.obstacles:
-            if all(first <= contour[:, [i, i + 2]].max() + MARGIN and last >= contour[:, [i, i + 2]].min() - MARGIN for i, (first, last) in enumerate(obstacle.cn)):
-                raise ValueError(f'immersed: at least {MARGIN} points are needed between an immersed obstacle and the other ones')
-        contour[:, 8] *= self.step
-        contour[:, 9] /= self.step
+        contour = self._grid_units(contour)
+        contour[:, :4] += np.tile(self._origin((contour[:, :2].min(0) + contour[:, :2].max(0)) / 2 * self.step, axes), 2)
         return contour
 
-    @staticmethod
-    def _check_shapes(contours):
-        """Check the thickness of the obstacles, and the distance between them and between their own faces."""
-        for i, contour in enumerate(contours):
-            middle, normal = (contour[:, :2] + contour[:, 2:4]) / 2, contour[:, 4:6]
-            tree = cKDTree(middle)
-            for a, b in tree.query_pairs(MARGIN, output_type='ndarray').reshape(-1, 2):
-                if normal[a] @ normal[b] < -0.7:
-                    way = (middle[b] - middle[a]) @ normal[a]
-                    if way < 0 and np.hypot(*(middle[b] - middle[a])) < THICKNESS:
-                        raise ValueError(f'immersed: obstacles must be at least {THICKNESS} grid steps thick. Refine the grid')
-                    if way > 0:
-                        raise ValueError(f'immersed: at least {MARGIN} grid steps are needed between two faces of an obstacle. Refine the grid')
-            for other in contours[:i]:
-                distance, *_ = nearest(other, middle)
-                if distance.min() < MARGIN or nearest(contour, other[:, :2])[0].min() < MARGIN:
-                    raise ValueError(f'immersed: at least {MARGIN} points are needed between two obstacles')
+    def _origin(self, center, axes):
+        """Index of x = 0 and y = 0, if the grid was as regular everywhere as it is around this center."""
+        firsts = [regular_part(axis, self.step, c)[0] for axis, c in zip(axes, center)]
+        return np.array([first - axis[first] / self.step for axis, first in zip(axes, firsts)])
+
+    def _grid_units(self, contour):
+        """Contour in grid steps, without translation."""
+        contour = contour.copy()
+        contour[:, [0, 1, 2, 3, 9]] /= self.step
+        contour[:, 8] *= self.step
+        return contour
 
     @staticmethod
     def _widths(fluid, axis):
@@ -374,3 +562,74 @@ class ImmersedWalls:
             wall = ~np.roll(fluid, step, axis=axis) | ~np.roll(fluid, -step, axis=axis)
             width[wall] = min(step - 1 + GHOSTS, 5)
         return width
+
+
+class MovingWalls(ImmersedWalls):
+    """Immersed walls, some of which move. Points and coefficients are computed by libfds for each position.
+
+    Parameters
+    ----------
+    cfg: CfgSetup
+        Configuration of the simulation
+    msh: CartesianGrid
+        Grid used for the simulation
+    csolver: cFdtd2d
+        Solver
+    it: int
+        Iteration from which the simulation begins
+    """
+
+    def __init__(self, cfg, msh, csolver, it=0):
+        self.csolver = csolver
+        self.shape = msh.shape
+        self.step = min(msh.steps)
+        self.shapes = cfg.geo.immersed.shapes
+        self.seconds, self.scale = cfg.seconds, cfg.seconds / cfg.dt      # Scale of the velocities, 1 if they are not normalized
+        placement = Placement(cfg, msh)
+        placement.check()
+        self.origins = [self._origin(points.mean((0, 1)), (msh.x, msh.y)) for points in placement.points]
+        csolver.set_moving([self._body(shape) for shape in self.shapes], self.poses(it))
+
+    def _body(self, shape):
+        """Description of an obstacle for the solver."""
+        contour = self._grid_units(shape.local_contour(STEP * self.step))
+        half = int(np.ceil(np.hypot(*contour[:, :2].T).max())) + TABLE + 1
+        axis = np.arange(4 * half + 1) / 2 - half
+        points = np.stack(np.meshgrid(axis, axis, indexing='ij'), -1).reshape(-1, 2)
+        gap, table = cKDTree((contour[:, :2] + contour[:, 2:4]) / 2).query(points)
+        for part in np.array_split(np.flatnonzero(gap > TABLE), max(len(points) // 100000, 1)):
+            if len(part):
+                table[part] = np.where(nearest(contour, points[part])[0] > 0, -1, -2)
+        table = table.reshape(len(axis), -1)
+        return {'segments': contour, 'hollow': hollows(contour), 'corner': CORNER, 'table': table, 'moving': bool(shape.motion)}
+
+    def poses(self, it):
+        """Positions of the obstacles during the iteration that follows `it`, for the solver."""
+        t, out = (it + STAGES) * self.seconds, np.zeros((len(STAGES), len(self.shapes), 9))
+        for i, shape in enumerate(self.shapes):
+            position, velocity, acceleration = shape.pose(t, self.seconds)
+            out[:, i, :2] = (position[:2] / self.step + self.origins[i][:, None]).T
+            out[:, i, 2:4] = velocity[:2].T * self.scale
+            out[:, i, 4:6] = acceleration[:2].T * self.scale**2 * self.step
+            out[:, i, 6] = position[2]
+            out[:, i, 7] = velocity[2] * self.scale * self.step
+            out[:, i, 8] = acceleration[2] * (self.scale * self.step)**2
+        return out
+
+    def update(self, it):
+        """Move the obstacles during the iteration `it`."""
+        self.csolver.move(self.poses(it - 1))
+
+    @property
+    def fluid(self):
+        """Points of the fluid."""
+        return self.csolver.moving_fluid
+
+    @property
+    def state(self):
+        """What is needed to resume a simulation: errors of mass and energy that are not given back yet."""
+        return self.csolver.moving_errors
+
+    @state.setter
+    def state(self, value):
+        self.csolver.moving_errors = value

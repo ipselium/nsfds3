@@ -49,7 +49,7 @@ from nsfds3.solver import CfgSetup, CustomInitialConditions
 from nsfds3.solver.atmosphere import AtmosphereDriver
 from nsfds3.solver.averages import Recorder
 from nsfds3.solver.flow import Driver
-from nsfds3.solver.immersed import ImmersedWalls
+from nsfds3.solver.immersed import ImmersedWalls, MovingWalls
 from nsfds3.solver.jet import JetDriver
 from nsfds3.solver.les import Budget
 from nsfds3.solver.relaxation import Relaxation
@@ -128,6 +128,9 @@ class FDTD:
         if cfg.geo.immersed and not hasattr(cfdtd.cFdtd2d, 'set_immersed'):
             raise RuntimeError('immersed: a more recent version of libfds is needed')
 
+        if cfg.geo.immersed.moving and not hasattr(cfdtd.cFdtd2d, 'set_moving'):
+            raise RuntimeError('immersed (motion): a more recent version of libfds is needed')
+
         self._check_filter()
         self._check_cfl()
         self._check_boundary_layers()
@@ -150,6 +153,7 @@ class FDTD:
         self.csolver = cFdtd(self.cfg, self.msh, ics=self.ics)
         self.atmosphere = AtmosphereDriver(cfg, msh, self.csolver, self.ics.has_old_fields) if cfg.atmosphere else None
         self.immersed = self._init_immersed()
+        self.moving = self.immersed if cfg.geo.immersed.moving else None
         self.driver = Driver(cfg.flow, msh, self.csolver, cfg.dt)
         self.walls = Walls(cfg, msh, self.csolver) if cfg.sol.losses or cfg.impedance else None
         self.jet = JetDriver(cfg, msh, self.csolver) if cfg.jet else None
@@ -178,6 +182,8 @@ class FDTD:
             return None
         self.cfg.geo.immersed.check(self.cfg)
         self.msh.outlines = self.cfg.geo.outlines
+        if self.cfg.geo.immersed.moving:
+            return MovingWalls(self.cfg, self.msh, self.csolver, self.cfg.sol.itmax if self.ics.has_old_fields else 0)
         walls = ImmersedWalls(self.cfg, self.msh)
         for probe in self.cfg.prb if self.cfg.prb else ():
             if not walls.fluid[tuple(probe)]:
@@ -361,6 +367,8 @@ class FDTD:
             self.jet.update(self.cfg.sol.it)
         if self.walls:
             self.walls.update()
+        if self.moving:
+            self.moving.update(self.cfg.sol.it)
         self.csolver.efluxes_integrate()
 
     @misc.timer
@@ -407,6 +415,7 @@ class FDTD:
     def _p_update_probes(self):
         """Update probes."""
         if self.cfg.prb:
+            fluid = self.moving.fluid if self.moving else None
             for n, c in enumerate(self.cfg.prb):
                 value = 0.
                 if self.atmosphere:
@@ -414,6 +423,8 @@ class FDTD:
                     c = (c[0] - self.atmosphere.shift, *c[1:])
                     if 0 <= c[0] < self.msh.shape[0]:
                         value = self.csolver.p[tuple(c)] - self.atmosphere.static[c[-1]]
+                elif fluid is not None and not fluid[tuple(c)]:
+                    value = self.cfg.tp.p0          # The probe is in a moving obstacle
                 else:
                     value = self.csolver.p[tuple(c)]
                 self.probes[n, self.cfg.sol.it % self.cfg.sol.ns] = value
@@ -502,7 +513,7 @@ class FDTD:
             self.sfile.create_dataset(f'rw_it{self.cfg.sol.it}', data=self.csolver.rw)
         if self.walls:
             self.sfile.create_dataset(f'walls_it{self.cfg.sol.it}', data=self.walls.state)
-        for name in ('jet', 'relaxation', 'averages', 'atmosphere'):
+        for name in ('jet', 'relaxation', 'averages', 'atmosphere', 'moving'):
             if getattr(self, name):
                 self.sfile.create_dataset(f'state_{name}_it{self.cfg.sol.it}', data=getattr(self, name).state)
 
@@ -542,7 +553,7 @@ class FDTD:
             self._delete_iterations(self.cfg.sol.it + 1)
             if self.walls and f'walls_it{self.cfg.sol.it}' in self.sfile:
                 self.walls.state = self.sfile[f'walls_it{self.cfg.sol.it}'][:]
-            for name in ('jet', 'relaxation', 'averages', 'atmosphere'):
+            for name in ('jet', 'relaxation', 'averages', 'atmosphere', 'moving'):
                 if getattr(self, name) and f'state_{name}_it{self.cfg.sol.it}' in self.sfile:
                     getattr(self, name).state = self.sfile[f'state_{name}_it{self.cfg.sol.it}'][:]
             probes = numpy.zeros((len(self.cfg.prb), self.cfg.sol.nt))

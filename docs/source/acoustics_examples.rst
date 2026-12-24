@@ -144,6 +144,18 @@ Configuration: :download:`immersed.conf <examples/acoustics/immersed.conf>`
 
    <video src="_static/immersed.mp4" width="100%" controls loop muted></video>
 
+Moving obstacles
+----------------
+
+The sound comes from the small cylinder on the left, which oscillates by 2 mm at 1372 Hz. A larger one crosses the waves at 30 m/s, and a bar turns at 2500 degrees/s, which
+sends its reflection in all directions (key `motion` of the option `immersed`). There is no other source. See :ref:`Moving obstacles <moving_walls>` for the options.
+
+Configuration: :download:`moving.conf <examples/acoustics/moving.conf>`
+
+.. raw:: html
+
+   <video src="_static/moving.mp4" width="100%" controls loop muted></video>
+
 Losses and absorbing materials
 ==============================
 

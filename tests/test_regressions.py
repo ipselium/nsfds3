@@ -13,6 +13,7 @@ import io
 import itertools
 import os
 import pathlib
+import pickle
 import re
 import shutil
 import subprocess
@@ -42,7 +43,7 @@ from libfds.cfdtd import cFdtd
 from libfds.filters import laplacian, sfilter
 from nsfds3 import main
 from nsfds3.cpgrid import CartesianGrid, CurvilinearGrid, Obstacle, TestCases, build_mesh
-from nsfds3.cpgrid.utils import GridError
+from nsfds3.cpgrid.utils import GridError, grid_from_size
 from nsfds3.graphics import MPLViewer
 from nsfds3.materials import Air
 from nsfds3.graphics.graphics import PlyViewer
@@ -54,7 +55,9 @@ from nsfds3.solver.impedance import Material
 from nsfds3.solver.relaxation import attenuation, relaxation_frequencies
 from nsfds3.solver.sources import Source
 from nsfds3.solver.walls import derivative, half_order
-from nsfds3.solver.immersed import Shape, extrapolation
+from nsfds3.graphics.preview import draw, preview
+from nsfds3.solver.immersed import Placement, PlacementError, Shape, extrapolation
+from nsfds3.solver.motion import Motion
 from nsfds3.utils import Hdf5Wrapper, misc
 from nsfds3.utils.fdutils import fd_coefficients
 
@@ -2886,8 +2889,8 @@ class ImmersedObstacles(unittest.TestCase):
 
     def test_errors(self):
         circle = "immersed={'circle': 0.1, 'center': (%s, 0.)}\n"
-        for message, kwargs in (('sides', dict(immersed=circle % 0.35)), ('into the domain', dict(immersed=circle % 0.6)), ('absorbing', dict(immersed=circle % 0.2, bc='AAAA', geometry='bz stretch factor=2\n')),
-                                ('other ones', dict(immersed=circle % 0., geometry='obstacles=[((65, 40), (5, 5))]\n')), ('viscous', dict(solver='VSC')),
+        for message, kwargs in (('right side of the domain', dict(immersed=circle % 0.35)), ('right side of the domain', dict(immersed=circle % 0.6)), ('absorbing', dict(immersed=circle % 0.2, bc='AAAA', geometry='bz stretch factor=2\n')),
+                                ('of the grid', dict(immersed=circle % 0., geometry='obstacles=[((65, 40), (5, 5))]\n')), ('viscous', dict(solver='VSC')),
                                 ('thick', dict(immersed="immersed={'polygon': ((-0.2, 0), (0.2, 0), (0.2, 0.03), (-0.2, 0.03))}\n")),
                                 ('two obstacles', dict(immersed="immersed=[{'circle': 0.05}, {'circle': 0.05, 'center': (0.15, 0.)}]\n")),
                                 ('kind|one of', dict(immersed="immersed={'square': 1.}\n")), ('positive', dict(immersed="immersed={'circle': -1.}\n")),
@@ -2903,6 +2906,205 @@ class ImmersedObstacles(unittest.TestCase):
                     make_cfg(f'[geometry]\nshape=(50, 50, 50)\nsteps=(0.01, 0.01, 0.01)\nbc=WWWWWW\n{self.CIRCLE}[solver]\nviscous fluxes=False\n')
                 else:
                     self.fdtd(run=False, **kwargs)
+
+
+class MovingObstacles(unittest.TestCase):
+    """Key `motion` of the option `immersed`: obstacles with an imposed motion."""
+
+    PULSE = 'origin=((20, 20), )\nS0=(100., )\nBx=(0.04, )\nBy=(0.04, )\n'
+    SHAKE = "{'amplitude': (0.004, 0.002), 'swing': 2., 'frequency': 300.}"
+    ROUNDED = "'polygon': ((-0.14, -0.1), (0.14, -0.1), (0.14, 0.1), (-0.14, 0.1)), 'rounding': 0.05, 'center': (0.0023, 0.0041), 'angle': 20."
+
+    def fdtd(self, immersed, shape=(100, 90), geometry='', solver='', sources='on=False\n', nt=200, directory=None, extra='', run=True, resume=False):
+        cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps=(0.01, 0.01)\norigin={tuple(s // 2 for s in shape)}\nbc=WWWW\nimmersed={immersed}\n{geometry}'
+                       f'[solver]\nnt={nt}\nns={nt}\nviscous fluxes=False\nresume={resume}\n{solver}[sources]\n{sources}{extra}', directory)
+        fdtd = FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
+        if run:
+            fdtd.run()
+        return fdtd
+
+    def test_same_weights(self):
+        """Points and weights computed by libfds are those of a fixed obstacle at the same position."""
+        shapes = ("'ellipse': (0.2, 0.1), 'center': (0.0023, 0.0041), 'angle': 20.",
+                  "'polygon': ((-0.15, -0.15), (0.15, -0.15), (0.15, 0.), (0., 0.), (0., 0.15), (-0.15, 0.15)), 'rounding': 0.04, 'center': (0.0023, 0.0041), 'angle': 20.")
+        for shape in shapes:
+            with self.subTest(shape=shape):
+                fixed = self.fdtd(f'{{{shape}}}', run=False).immersed
+                moving = self.fdtd(f"{{{shape}, 'motion': {{'velocity': (1., 0.), 'start': 1.}}}}", run=False)
+                np.testing.assert_array_equal(moving.immersed.fluid, fixed.fluid)
+                arrays, order = moving.csolver.moving_arrays(), np.argsort(moving.csolver.moving_arrays()['near'])
+                for name in ('near', 'hx', 'hy'):
+                    np.testing.assert_array_equal(arrays[name][order], fixed.arrays[name])
+                rows = [list(arrays['ghosts']).index(ghost) for ghost in fixed.arrays['ghosts']]
+                values = np.random.default_rng(0).random(9000)
+                for name in ('wn', 'wt', 'wb', 'wp', 'ws'):
+                    np.testing.assert_allclose((arrays[name] * values[arrays['support']]).sum(1)[rows], (fixed.arrays[name] * values[fixed.arrays['support']]).sum(1), atol=1e-10)
+                np.testing.assert_allclose(arrays['geometry'][rows], fixed.arrays['geometry'], atol=1e-5)
+
+    def test_almost_fixed(self):
+        """An imperceptible motion does not change the sound scattered by an obstacle."""
+        fields = [self.fdtd(f'{{{self.ROUNDED}{motion}}}', sources=self.PULSE, nt=300) for motion in ('', ", 'motion': {'velocity': (1e-9, 0.), 'start': 1e-3}")]
+        p = [np.asarray(f.csolver.p) - f.cfg.tp.p0 for f in fields]
+        fluid = fields[0].immersed.fluid
+        self.assertLess(np.linalg.norm((p[0] - p[1])[fluid]) / np.linalg.norm(p[0][fluid]), 2e-3)
+
+    def test_radiation(self):
+        """Sound of an oscillating cylinder, against the exact solution for small oscillations."""
+        points, a = 22, 0.0453
+        frequency = 343.23 / (0.01 * points)
+        motion = {'amplitude': (0.0005, 0.), 'frequency': frequency, 'start': 1.5 / frequency}
+        nt = 14 * points
+        fdtd = self.fdtd(f"{{'circle': {a}, 'center': (0.0023, 0.0041), 'motion': {motion}}}", (241, 241), solver='vorticity=False\nshock capture=False\n', nt=nt, run=False)
+        cfg, omega, total = fdtd.cfg, 2 * np.pi * frequency, 0
+        count = round(2 / frequency / cfg.dt)
+        for it in range(1, nt + 1):
+            cfg.sol.it = it
+            fdtd._eulerian_fluxes()
+            fdtd._selective_filter()
+            if it > nt - count:
+                total = total + 2 * (np.asarray(fdtd.csolver.p) - cfg.tp.p0) * np.exp(-1j * omega * it * cfg.dt) / count
+        k = omega / cfg.tp.c0
+        x, y = np.meshgrid(fdtd.msh.x - 0.0023, fdtd.msh.y - 0.0041, indexing='ij')
+        r = np.hypot(x, y)
+        zone = (r > a + 0.015) & (r < 0.35)
+        exact = -1j * cfg.tp.rho0 * cfg.tp.c0 * 0.0005 * omega * (jv(1, k * r) - 1j * yv(1, k * r)) / (jvp(1, k * a) - 1j * yvp(1, k * a)) * x / r
+        self.assertLess(np.linalg.norm((total - exact)[zone]) / np.linalg.norm(exact[zone]), 0.06)
+
+    def test_mass(self):
+        """The mass of a closed box is kept by the correction, whatever the motion, and the noise does not grow."""
+        for motion in (self.SHAKE, "{'velocity': (8., 0.), 'rotation': 3000., 'start': 2e-3}"):
+            with self.subTest(motion=motion):
+                fdtd = self.fdtd(f"{{{self.ROUNDED}, 'motion': {motion}}}", nt=700, run=False)
+                contour = fdtd.cfg.geo.immersed.shapes[0]
+                rho0, weights = fdtd.cfg.tp.rho0, np.ones(fdtd.msh.shape)
+                weights[[0, -1]] /= 2
+                weights[:, [0, -1]] /= 2
+                fdtd.run()
+                r, fluid = np.asarray(fdtd.csolver.r) - rho0, fdtd.moving.fluid
+                self.assertGreater(abs(r[fluid]).max(), 1e-4)
+                self.assertLess(abs(r[fluid]).max(), 0.05)
+                self.assertLess(abs((r * weights)[fluid].mean()), 0.02 * r[fluid].std())
+                x, y = contour.pose(700 * fdtd.cfg.dt, fdtd.cfg.dt)[0, :2, 0]
+                self.assertFalse(fluid[50 + round(x / 0.01), 45 + round(y / 0.01)])
+
+    def test_motion(self):
+        """Derivatives of the motion, python function, and pickle."""
+        values = {'velocity': (3., -2.), 'rotation': 500., 'amplitude': (0.01, 0.02), 'swing': 4., 'frequency': 300., 'start': 2e-3}
+        motion, t, h = Motion(values), np.linspace(1e-4, 6e-3, 50), 1e-6
+        position, velocity, acceleration = motion(t)
+        np.testing.assert_allclose((motion(t + h)[0] - motion(t - h)[0]) / (2 * h), velocity, rtol=1e-4, atol=1e-4)
+        np.testing.assert_allclose((motion(t + h)[1] - motion(t - h)[1]) / (2 * h), acceleration, rtol=1e-4, atol=0.1)
+        self.assertEqual(abs(motion(0.)).max(), 0)
+        with tempfile.TemporaryDirectory() as directory:
+            file = pathlib.Path(directory) / 'moving_test.py'
+            file.write_text('import numpy as np\ndef wave(t):\n    s = np.sin(2000 * t)**3\n    return 0.01 * s, 0, 5 * s\n')
+            other = pickle.loads(pickle.dumps(Motion('wave', file)))
+            position, velocity, acceleration = other(t, 1e-5)
+            s, c = np.sin(2000 * t), np.cos(2000 * t)
+            np.testing.assert_allclose(position, [0.01 * s**3, 0 * s, np.radians(5) * s**3], atol=1e-12)
+            np.testing.assert_allclose(velocity[0], 60 * s**2 * c, atol=1e-3)
+            np.testing.assert_allclose(acceleration[0], 120000 * (2 * s * c**2 - s**3), atol=10)
+            with self.assertRaisesRegex(ValueError, 'not found'):
+                Motion('nothing', file)
+
+    def test_resume(self):
+        """A simulation continues with the same results, and the configuration can be written."""
+        shape = f"{{{self.ROUNDED}, 'motion': {self.SHAKE}}}"
+        whole = self.fdtd(shape, sources=self.PULSE, nt=120)
+        with tempfile.TemporaryDirectory() as directory:
+            half = self.fdtd(shape, sources=self.PULSE, nt=60, directory=directory)
+            path = pathlib.Path(directory) / 'copy.conf'
+            half.cfg.write(path)
+            self.assertEqual(CfgSetup(path).geo, half.cfg.geo)
+            second = self.fdtd(shape, sources=self.PULSE, nt=120, directory=directory, resume=True)
+        np.testing.assert_allclose(np.asarray(second.csolver.p) - 101325, np.asarray(whole.csolver.p) - 101325, atol=1e-5)
+
+    def test_views_and_probes(self):
+        """The outline follows the obstacle, and probes that are covered by it record the static pressure."""
+        fdtd = self.fdtd("{'circle': 0.12, 'motion': {'velocity': (60., 0.), 'start': 1e-3}}", nt=200, extra='[probes]\nvariables=(\'p\', )\nlocations=((66, 45), )\n')
+        with MPLViewer(fdtd.cfg) as viewer, mock.patch.object(plt, 'show'):
+            viewer.show(iteration=200)
+            x = viewer.outlines[0].get_xy()[:, 0]
+        plt.close('all')
+        distance = 60 * (200 * fdtd.cfg.dt - 5e-4)
+        self.assertAlmostEqual((x.min() + x.max()) / 2, distance, delta=1e-3)
+        self.assertFalse(fdtd.moving.fluid[66, 45])
+        self.assertEqual(fdtd.probes[0, 0], fdtd.cfg.tp.p0)
+
+    def test_errors(self):
+        circle, square = "'circle': 0.1", "'polygon': ((-0.1, -0.1), (0.1, -0.1), (0.1, 0.1), (-0.1, 0.1))"
+        for message, shape, motion in (('right side of the domain', circle, "{'velocity': (25., 0.), 'start': 1e-3}"), ('Mach', circle, "{'velocity': (300., 0.), 'start': 1e-3}"), ('smooth start', circle, "{'velocity': (3., 0.)}"),
+                                       ('sharp', square, "{'rotation': 100., 'start': 1e-3}"), ('frequency', circle, "{'amplitude': (0.01, 0.)}"), ('needs', circle, "{'start': 1.}"),
+                                       ('some of', circle, "{'speed': 1.}"), ('not valid', circle, "{'velocity': 1., 'start': 1.}"), ('not found', circle, "'nothing'")):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.fdtd(f"{{{shape}, 'motion': {motion}}}", nt=1000, run=False)
+        with self.assertRaisesRegex(ValueError, 'two obstacles'):
+            self.fdtd("[{'circle': 0.05, 'center': (-0.12, 0.)}, {'circle': 0.05, 'center': (0.12, 0.), 'motion': {'velocity': (-30., 0.), 'start': 1e-3}}]", nt=300, run=False)
+        with self.assertRaisesRegex(ValueError, 'of the grid'):
+            self.fdtd("{'circle': 0.05, 'motion': {'velocity': (30., 0.), 'start': 1e-3}}", nt=300, geometry='obstacles=[((74, 40), (5, 5))]\n', run=False)
+
+
+class EasyGrid(unittest.TestCase):
+    """Grid deduced from a size in meters and from a frequency, positions in meters, and drawing of the immersed obstacles."""
+
+    CONF = "[geometry]\nsize=(1.5, 1.)\nfrequency=1000\nbc=AWWA\nbz grid points=30\n%s[solver]\nduration=5e-3\nns=20\nviscous fluxes=False\n[sources]\npositions=((0.3, 0.5), )\nS0=(1., )\nBx=(0.05, )\nBy=(0.05, )\nevolution=(1000., )\n[probes]\npositions=((1.2, 0.5), (1.5, 1.))\n"
+
+    def test_grid(self):
+        cfg = make_cfg(self.CONF % '')
+        msh = build_mesh(cfg)
+        step = 1.5 / 88          # 20 points per wavelength at least
+        self.assertLessEqual(step, cfg.tp.c0 / 1000 / 20)
+        self.assertEqual(cfg.geo.shape, (30 + 89, 60 - 1 + 1 + 30))
+        np.testing.assert_allclose(cfg.geo.steps, step)
+        np.testing.assert_allclose([msh.x[30], msh.x[-1], msh.y[0]], [0, 1.5, 0], atol=1e-12)
+        self.assertLess(abs(msh.y[-31] - 1), step / 2)
+        self.assertEqual(cfg.sol.nt % 20, 0)
+        self.assertTrue(0 <= cfg.sol.nt * cfg.dt - 5e-3 < 20 * cfg.dt)
+        self.assertLess(abs(msh.x[cfg.src.origin[0][0]] - 0.3), step / 2)
+        self.assertEqual([tuple(p) for p in cfg.prb][1][0], cfg.geo.shape[0] - 1)
+        with tempfile.TemporaryDirectory() as directory:        # The deduced values are written
+            path = pathlib.Path(directory) / 'copy.conf'
+            cfg.write(path)
+            copy = CfgSetup(path)
+            self.assertEqual((copy.geo, copy.sol.nt, copy.src.origin[0]), (cfg.geo, cfg.sol.nt, cfg.src.origin[0]))
+
+    def test_other_steps(self):
+        self.assertEqual(grid_from_size((1., 2.), (0.1, 0.05), 'WWAA', 12), ((11, 65), (0.1, 0.05), (0, 12)))
+        self.assertEqual(grid_from_size((1., 1., 0.5), 0.1, 'WWWWWA', 15)[0], (11, 11, 21))
+
+    def test_errors(self):
+        for message, text in (('replaces', 'size=(1., 1.)\nsteps=(0.01, 0.01)\nshape=(100, 100)\n'), ('either', 'size=(1., 1.)\n'), ('either', 'size=(1., 1.)\nsteps=(0.01, 0.01)\nfrequency=100\n'),
+                              ('lengths', 'size=(1., -1.)\nfrequency=1000\n'), ('only used', 'frequency=1000\n'), ('duration', 'size=(1., 1.)\nfrequency=1000\n[solver]\nnt=10\nduration=1.\n'),
+                              ('out of', 'size=(1., 1.)\nfrequency=1000\n[probes]\npositions=((2., 0.), )\n'), ('sequence', 'size=(1., 1.)\nfrequency=1000\n[probes]\npositions=(1., 0.)\n')):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                make_cfg('[geometry]\n' + text)
+
+    def test_preview(self):
+        """All the problems are found at once, with their date, and drawn."""
+        shapes = ("immersed=[{'circle': 0.1, 'center': (0.5, 0.5), 'motion': {'velocity': (0., 90.), 'start': 1e-3}}, {'circle': 0.1, 'center': (0.75, 0.5)}, "
+                  "{'polygon': ((-0.1, -0.02), (0.1, -0.02), (0.1, 0.02), (-0.1, 0.02)), 'center': (1.2, 0.5)}]\n")
+        cfg = make_cfg(self.CONF % shapes)
+        placement = Placement(cfg, build_mesh(cfg))
+        self.assertEqual([(p.kind, p.shapes) for p in placement.problems], [('side', (0, )), ('obstacles', (0, 1)), ('thickness', (2, ))])
+        # Its top is at 14 grid steps from the absorbing zone after a course of 0.4 m - 14 dx
+        self.assertAlmostEqual(placement.problems[0].time, 5e-4 + (0.4 - 14 * min(cfg.geo.steps)) / 90, delta=6e-4)
+        figure = draw(cfg, build_mesh(cfg), placement)
+        self.assertIn('overlap' if 'overlap' in placement.problems[1].message else 'from each other', figure.get_supxlabel())
+        plt.close('all')
+        with mock.patch.object(plt, 'show'), contextlib.redirect_stdout(io.StringIO()) as out:
+            preview(cfg, build_mesh(cfg))
+        plt.close('all')
+        self.assertEqual(out.getvalue().count('Problem'), 3)
+        with self.assertRaises(PlacementError):
+            FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
+
+    def test_well_placed(self):
+        cfg = make_cfg(self.CONF % "immersed={'ellipse': (0.2, 0.1), 'center': (0.8, 0.5), 'motion': {'rotation': 3000., 'start': 1e-3}}\n")
+        with mock.patch.object(plt, 'show'), contextlib.redirect_stdout(io.StringIO()) as out:
+            preview(cfg, build_mesh(cfg))
+        plt.close('all')
+        self.assertIn('well placed', out.getvalue())
+        self.assertIn('at least 40 points', out.getvalue())
 
 
 class TestObstacleDefaults(unittest.TestCase):

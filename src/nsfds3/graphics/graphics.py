@@ -45,7 +45,7 @@ from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 from rich.progress import track
 from rich import print
-from nsfds3.utils.data import Hdf5Wrapper, FieldWrapper, parse_decimate, probe_positions
+from nsfds3.utils.data import Hdf5Wrapper, FieldWrapper, parse_decimate, probe_positions, closest_index
 from nsfds3.graphics.utils import MidPointNorm, cmap_jet, cmap_mask, dict_update, fig_scale
 from libfds.cfdtd import cFdtd2d, cFdtd3d
 
@@ -220,9 +220,8 @@ class MeshViewer:
 
         if kwargs.get('obstacles'):
             self.objects(*args, self.msh.obstacles, **kwargs.get('kwargs_obstacles'))
-            for outline in getattr(self.msh, 'outlines', ()):
-                # Opaque: some points inside these obstacles are only used by the schemes
-                ax.fill(*outline.T, facecolor='0.85', edgecolor='k', linewidth=1.5, zorder=100)
+            # Opaque: some points inside these obstacles are only used by the schemes
+            self.outlines = [ax.fill(*outline.T, facecolor='0.85', edgecolor='k', linewidth=1.5, zorder=100)[0] for outline in getattr(self.msh, 'outlines', ())]
 
         if kwargs.get('domains'):
             self.objects(*args, self.msh.xdomains, **kwargs.get('kwargs_domains'))
@@ -530,8 +529,17 @@ class MPLViewer(MeshViewer):
         norm = _get_norm(var, vmin, vmax)
 
         fig, ax = self._frame(var, norm, decimate=decimate, **kwargs)
+        self._move_outlines(iteration)
 
         _plt.show()
+
+    def _move_outlines(self, iteration):
+        """Draw the moving obstacles at their position."""
+        immersed = getattr(self.cfg.geo, '_immersed', None)
+        if immersed and immersed.moving and getattr(self, 'outlines', None):
+            iteration = closest_index(iteration, self.data.ns, self.data.nt) if isinstance(self.data, Hdf5Wrapper) else self.cfg.sol.it
+            for patch, outline in zip(self.outlines, immersed.outlines(0.4 * min(self.cfg.geo.steps), iteration * self.cfg.seconds, self.cfg.seconds)):
+                patch.set_xy(outline)
 
     def _frame(self, var, norm, decimate=None, **kwargs):
         """Helper method to setup graphical frames. Prefer using show() method."""
@@ -656,6 +664,7 @@ class MPLViewer(MeshViewer):
         i, var = next(data)
         norm = _get_norm(var, vmin, vmax)
         fig, im = self._frame(var, norm, iteration=i, decimate=decimate, **kwargs)
+        self._move_outlines(i)
         fig.canvas.manager.full_screen_toggle()
 
         # Movie parameters
@@ -682,6 +691,7 @@ class MPLViewer(MeshViewer):
                 else:
                     im.set_array(var.T[::dx, ::dy][:-1, :-1])
                     axes[0].set_title(metadata['var'] + f' (n={i})' + moved)
+                    self._move_outlines(i)
 
                 # grab_frame() takes 90% of the time to make the animation.
                 # the self.fig.canvas.draw() in writer.grab_frame() is responsible of this !

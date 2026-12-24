@@ -4,8 +4,8 @@ Immersed walls
 
 .. note::
 
-   **Fixed** obstacles are available in nsfds3, in two dimensions and without viscosity: see `Use in nsfds3`_. Moving obstacles are a study made
-   with a separate program: they are **not available** in nsfds3 yet.
+   Fixed and moving obstacles are available in nsfds3, in two dimensions and without viscosity: see `Use in nsfds3`_ and `Moving obstacles`_. The study that follows
+   was made with a separate program.
 
 The aim is to place in a cartesian grid an object whose surface does not coincide with the grid points, then to let it move. In such *immersed boundary*
 methods, the grid ignores the object, and the equations are modified in its neighbourhood instead [1]_ [2]_.
@@ -14,7 +14,35 @@ methods, the grid ignores the object, and the equations are modified in its neig
 Use in nsfds3
 =============
 
-Obstacles are described in the section `[geometry]`, in meters from the point `origin` of the grid, and in degrees::
+Three steps are enough: give the size of the domain in meters and the highest frequency, describe the obstacles, and look at them before the calculation::
+
+   [geometry]
+   size = (4.6, 2.6)                 # Useful size in meters, without the absorbing zones
+   frequency = 1000                  # Highest frequency of the waves
+   bc = AAAA
+   immersed = [
+       {'circle': 0.25, 'center': (1.75, 0.55), 'motion': {'velocity': (0., 30.), 'start': 0.01}},
+       ]
+
+   [sources]
+   positions = ((0.7, 1.3), )        # In meters too
+
+   [solver]
+   duration = 0.05                   # In seconds
+
+::
+
+   nsfds3 show grid -c my_file.conf
+
+The grid is deduced from the size and the frequency (see :doc:`tuto_config_file`). The second command draws the obstacles, their trajectories, the sources and the probes.
+Everything that is wrong is listed at once, and drawn in red, with the time at which it occurs, the distance that is lacking, or the step that is needed.
+
+.. image:: images/immersed_preview.png
+   :width: 100%
+   :alt: Two obstacles in red: the first one goes into the absorbing zone, and is too close to the second one
+
+
+Obstacles are described in the section `[geometry]`, in degrees, and in meters from the bottom left corner of the domain if `size` is given, or from the point `origin` of the grid::
 
    [geometry]
    immersed = [
@@ -93,6 +121,96 @@ The error is divided by 6 to 9 when the step is halved from 22 to 44 points for 
 
 **Cost.** The additional time depends on the length of the walls, not on the size of the grid. For the five obstacles of the example (520 x 320 points), an
 iteration takes 20 % longer on one core. On 4 cores, 23 to 50 % were measured, on a computer busy with other calculations: this value is not accurate.
+
+
+.. _moving_walls:
+
+Moving obstacles
+================
+
+The key `motion` imposes the motion of an obstacle: that of its `center`, and its rotation around it::
+
+   [geometry]
+   immersed = [
+       {'circle': 0.08, 'center': (0.7, 1.3), 'motion': {'amplitude': (0.002, 0.), 'frequency': 1372.5}},
+       {'circle': 0.25, 'center': (1.75, 0.55), 'motion': {'velocity': (0., 30.), 'start': 0.01}},
+       {'ellipse': (0.4, 0.1), 'center': (3.3, 1.3), 'motion': {'rotation': 2500., 'start': 0.01}},
+       ]
+
+- `velocity`: velocity (u, v) in m/s;
+- `rotation`: angular velocity in degrees/s, counterclockwise;
+- `amplitude`: amplitude (x, y) of a harmonic displacement, in m;
+- `swing`: amplitude of a harmonic rotation, in degrees;
+- `frequency`: frequency of `amplitude` and `swing`, in Hz;
+- `start`: duration in s of the smooth start, because a sudden one would make a shock. By default, it is one period of `frequency`. It is required with `velocity` and
+  `rotation` alone.
+
+These motions can be combined. For any other one, `motion` is the name of a function of the python file given by the option `file`. It returns the displacement in m, and
+optionally the angle in degrees, for an array of times in s. It must be smooth, and start at rest::
+
+   # [geometry]
+   # file = 'motions.py'
+   # immersed = {'circle': 0.1, 'center': (1., 1.), 'motion': 'figure_eight'}
+
+   import numpy as np
+
+   def figure_eight(t):
+       phase = 300 * t**2 / (t + 0.01)
+       return 0.1 * np.sin(phase)**2, 0.05 * np.sin(2 * phase)**2
+
+**Conditions**, checked for the whole trajectory before the calculation, in addition to those of the fixed obstacles:
+
+- 14 points at least between a moving obstacle and the sides of the domain, the absorbing zones or an obstacle that follows the grid, and 12 between two immersed obstacles;
+- velocity of the walls lower than half of that of sound. The accuracy is only checked up to Mach 0.16;
+- no sharp corner on an obstacle that turns: use `rounding`.
+
+**What the solver does.** The points close to the walls and their coefficients are computed again at each stage of the Runge-Kutta algorithm. Mass and energy are balanced
+around each moving obstacle, as explained in `Conservation of mass and energy`_, with a gain of 0.1. A probe that is covered by an obstacle records the static pressure.
+Results are drawn with the obstacles at their position.
+
+**Accuracy.** Sound of obstacles that oscillate by 0.5 grid step (0.1 for the circle with 40 points or more), compared to an independent calculation by boundary elements for
+small motions. The size of the obstacles is 0.4 to 0.6 wavelength:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Points per wavelength
+     - 20
+     - 40
+     - 80
+   * - Circle, translation
+     - 4.1 %
+     - 0.7 %
+     - 0.12 %
+   * - Square, corners rounded, translation
+     - 6.5 %
+     - 1.6 %
+     - 0.4 %
+   * - Square, sharp corners, translation
+     - 10.9 %
+     - 4.2 %
+     - 1.9 %
+   * - L, corners rounded, translation
+     -
+     - 3.4 %
+     - 0.5 %
+   * - Ellipse, rotation
+     - not allowed: too thin
+     - 4.5 %
+     - 1.1 %
+   * - Square, corners rounded, rotation
+     - 48 %
+     - 11 %
+     - 4.1 %
+
+An obstacle that turns makes a weak sound, which comes from its ends or its corners only: it needs more points than the others.
+
+**Conservation.** Closed box, obstacle that oscillates by 2.3 grid steps during 6,000 time steps. The mean density is compared to the
+amplitude :math:`10^{-3}` of an initial wave: its change stays below 1 % of it for a circle and an L with rounded corners, and reaches 6 % for a square with sharp corners
+(24 % for an L with sharp corners after 4,000 time steps). Without correction, it is 21 % for the circle, and 5 times the wave for the square.
+
+**Cost.** For the example *Moving obstacles* (521 x 321 points, 3 obstacles), an iteration takes about 70 % longer than without obstacle, on 1 or 4 cores. It was measured on
+a computer busy with other calculations: this value is not accurate.
 
 
 Choice of the method
@@ -344,7 +462,7 @@ Limits
 - **The motion is imposed**: the forces of the fluid do not move the object.
 - **Mass and energy are conserved on average only**: a small error remains at each instant. No condition is imposed on the momentum given to the object.
 - The box of the balance must not contain a source, an absorbing zone or another object.
-- **Not tested yet**: translation of a shape with sharp corners, thin objects, several objects, viscosity, strong waves around a curved wall, three dimensions.
+- **Not tested yet**: thin objects, viscosity, strong waves around a curved wall, three dimensions.
 - **Thickness**: two layers of ghost points are needed inside the object along each direction of the grid.
 
 

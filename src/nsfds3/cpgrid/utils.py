@@ -27,6 +27,7 @@ Some tools for cpgrid.
 -----------
 """
 
+import math
 import re
 import os
 import sys
@@ -167,6 +168,35 @@ def parse_geo(shape, steps, origin, bc, bz_n):
     origin = parse_origin(shape, origin, bc, bz_n)
     check_bz(shape, bz_n, bc)
     return shape, steps, origin, bc
+
+
+def grid_from_size(size, step, bc, bz_n):
+    """Shape, steps and origin of a grid whose useful part, without the absorbing zones, goes from 0 to `size` (in meters).
+
+    Parameters
+    ----------
+    size: tuple
+        Useful size along each axis
+    step: float or tuple
+        Largest step. If it is a number, steps are the same along all axes, and the first size is exactly obtained
+    bc: str
+        Boundary conditions
+    bz_n: int
+        Number of points of the absorbing zones
+    """
+    if not isinstance(size, (tuple, list)) or len(size) not in (2, 3) or not all(isinstance(s, (int, float)) and s > 0 for s in size):
+        raise ValueError('size: 2 or 3 lengths in meters expected')
+    parse_bc(size, bc)
+    if isinstance(step, (tuple, list)):
+        if len(step) != len(size):
+            raise ValueError('size and steps must have the same length')
+        steps = tuple(map(float, step))
+    else:
+        steps = (size[0] / math.ceil(size[0] / step - 1e-9), ) * len(size)
+    bc = bc.upper()
+    zones = [(bz_n * (bc[2 * i] == 'A'), bz_n * (bc[2 * i + 1] == 'A')) for i in range(len(size))]
+    shape = tuple(low + round(length / step) + 1 + high for length, step, (low, high) in zip(size, steps, zones))
+    return shape, steps, tuple(low for low, _ in zones)
 
 
 def parse_stretch(stretch, shape):

@@ -41,6 +41,7 @@ Example
 
 import os
 import ast
+import math
 import sys
 import pathlib
 import numpy
@@ -394,7 +395,7 @@ class Geometry:
 
     @immersed.setter
     def immersed(self, value):
-        self._immersed = value if isinstance(value, Immersed) else Immersed(value)
+        self._immersed = value if isinstance(value, Immersed) else Immersed(value, self.path / self.file if self.file else None)
 
     @property
     def outlines(self):
@@ -758,6 +759,7 @@ class CfgSetup:
         bc                          -> self.geo.bc = 'WWWWWW'
         shape                       -> self.geo.shape = (128, 96, 32)
         origin                      -> self.geo.origin = None
+        size, frequency, points per wavelength -> shape, steps and origin
         steps                       -> self.geo.steps = (1., 1., 1.)
         flat                        -> self.geo.flat = None
         stretch                     -> self.geo.stretch = None
@@ -827,6 +829,7 @@ class CfgSetup:
         selective filter 0-strength -> self.sol.xnu_0 = 0.01
         selective filter low-dissipation -> self.sol.flt_ld = False
         nt                          -> self.sol.nt = 50
+        duration                    -> self.sol.nt
         ns                          -> self.sol.ns = 10
         cfl                         -> self.sol.cfl = 0.5
         save fields                 -> self.sol.save = True
@@ -1108,6 +1111,57 @@ class CfgSetup:
         """Dimension of the grid."""
         return len(self.geo.shape)
 
+    def _get_fluid(self):
+        """Fluid described in the section [thermophysic]."""
+        CFG_THP = self._cfg['thermophysic']
+        medium = CFG_THP.get('medium', 'air').lower()
+        if medium not in ('air', 'water'):
+            raise ValueError(f'medium: air or water expected, not {medium}')
+        fluid, rho0, gamma = (Water, 998.2, 7.15) if medium == 'water' else (Air, 1.2, 1.4)
+        return fluid(rho0=CFG_THP.getfloat('rho0', rho0),
+                     T0=CFG_THP.getfloat('T0', 20),
+                     gamma=CFG_THP.getfloat('gamma', gamma),
+                     norm=CFG_THP.getboolean('norm', False))
+
+    def _get_grid(self):
+        """Shape, steps, origin and boundary conditions, given directly or deduced from the size of the domain."""
+        CFG_GEO = self._cfg['geometry']
+        size, frequency = CFG_GEO.getlit('size', None), CFG_GEO.getfloat('frequency', 0.)
+        if size is None:
+            if frequency:
+                raise ValueError('frequency (geometry): it is only used with `size`')
+            return (CFG_GEO.getlit('shape', (128, 96, 32)), CFG_GEO.getlit('steps', (1., 1., 1.)),
+                    CFG_GEO.getlit('origin', None), CFG_GEO.get('bc', 'WWWWWW').upper())
+
+        steps, points = CFG_GEO.getlit('steps', None), CFG_GEO.getfloat('points per wavelength', 20.)
+        for name in ('shape', 'origin', 'flat', 'stretch'):
+            if CFG_GEO.getlit(name, None) is not None:
+                raise ValueError(f'size: it replaces `shape` and `origin`, and can not be used with `{name}`')
+        if (steps is None) == (not frequency):
+            raise ValueError('size: give either `frequency`, the highest one of the waves, or `steps`')
+        if frequency < 0 or points < 4:
+            raise ValueError('size: `frequency` must be positive, and `points per wavelength` larger than 4')
+        bc = CFG_GEO.get('bc', 'WW' * len(size) if isinstance(size, (tuple, list)) else 'WWWW').upper()
+        step = steps if steps is not None else self._get_fluid()._c0 / (frequency * points)
+        return *cputils.grid_from_size(size, step, bc, CFG_GEO.getint('bz grid points', 20)), bc
+
+    def _get_points(self, section, name):
+        """Points of a section given in meters by the option `positions`, or directly by their indices."""
+        positions = self._cfg[section].getlit('positions', None)
+        if positions is None:
+            return None
+        if self._cfg[section].getlit(name, None) is not None:
+            raise ValueError(f'{section}: give either `positions` or `{name}`')
+        if self.geo.flat or self.geo.stretch or self.geo.curvname:
+            raise ValueError(f'{section}: `positions` is not available with `flat`, `stretch` or `curvname`')
+        if not isinstance(positions, (tuple, list)) or not all(isinstance(p, (tuple, list)) and len(p) == self.ndim for p in positions):
+            raise ValueError(f'{section}: positions must be a sequence of {self.ndim} coordinates in meters, as ((0.5, 1.), )')
+        points = tuple(tuple(round(x / step) + o for x, step, o in zip(p, self.geo.steps, self.geo.origin)) for p in positions)
+        for position, point in zip(positions, points):
+            if any(not 0 <= i < n for i, n in zip(point, self.geo.shape)):
+                raise ValueError(f'{section}: {tuple(position)} is out of the domain')
+        return points
+
     def _get_parameters(self):
         """Parse all simulation parameters."""
 
@@ -1124,10 +1178,11 @@ class CfgSetup:
                            verbose=self.verbose)
 
         CFG_GEO = self._cfg['geometry']
-        self.geo = Geometry(shape=CFG_GEO.getlit('shape', (128, 96, 32)),
-                            steps=CFG_GEO.getlit('steps', (1., 1., 1.)),
-                            origin=CFG_GEO.getlit('origin', None),
-                            bc=CFG_GEO.get('bc', 'WWWWWW').upper(),
+        shape, steps, origin, bc = self._get_grid()
+        self.geo = Geometry(shape=shape,
+                            steps=steps,
+                            origin=origin,
+                            bc=bc,
                             flat=CFG_GEO.getlit('flat', None),
                             path=self.path,
                             file=CFG_GEO.getlit('file', None),
@@ -1181,7 +1236,7 @@ class CfgSetup:
                 evolution += (cputils.get_func(self.path / file, e), )
 
         self.src = sources.SourceSet(shape=self.geo._shape,
-                                     origin=CFG_SRC.getlit('origin', (tuple(int(n/2) for n in self.geo._shape), )),
+                                     origin=self._get_points('sources', 'origin') or CFG_SRC.getlit('origin', (tuple(int(n/2) for n in self.geo._shape), )),
                                      S0=CFG_SRC.getlit('S0', ()),
                                      Bx=CFG_SRC.getlit('Bx', ()),
                                      By=CFG_SRC.getlit('By', ()),
@@ -1226,18 +1281,18 @@ class CfgSetup:
 
         CFG_THP = self._cfg['thermophysic']
         medium = CFG_THP.get('medium', 'air').lower()
-        if medium not in ('air', 'water'):
-            raise ValueError(f'medium: air or water expected, not {medium}')
         if self.sol.losses and self.sol.vsc:
             raise ValueError('wall losses: this model replaces the boundary layers, and needs `viscous fluxes = False`')
         if medium == 'water' and self.sol.iso:
             raise ValueError('isothermal walls: not available in water, whose temperature is not computed')
-        fluid, rho0, gamma = (Water, 998.2, 7.15) if medium == 'water' else (Air, 1.2, 1.4)
-        self.tp = fluid(rho0=CFG_THP.getfloat('rho0', rho0),
-                        T0=CFG_THP.getfloat('T0', 20),
-                        gamma=CFG_THP.getfloat('gamma', gamma),
-                        norm=CFG_THP.getboolean('norm', False),
-                        )
+        self.tp = self._get_fluid()
+        duration = CFG_SOL.getfloat('duration', 0.)
+        if duration:
+            if CFG_SOL.get('nt', None) is not None:
+                raise ValueError('solver: give either `duration` or `nt`')
+            if duration < 0:
+                raise ValueError('duration: positive value expected')
+            self.sol.nt = max(math.ceil(duration / self.seconds / self.sol.ns), 1) * self.sol.ns
 
         self.relaxation = CFG_THP.getboolean('relaxation', False)
         self.humidity = CFG_THP.getfloat('humidity', 50.)
@@ -1275,7 +1330,7 @@ class CfgSetup:
         # Probes do not move with the domain: they can be beyond its initial position
         travel = self.atmosphere.shift(self.geo.steps[0], self.sol.nt, self.dt)
         self.prb = Probes(vars=CFG_PRB.getlit('variables', ()),
-                          locs=CFG_PRB.getlit('locations', ()),
+                          locs=self._get_points('probes', 'locations') or CFG_PRB.getlit('locations', ()),
                           shape=(self.geo._shape[0] + travel, *self.geo._shape[1:]),
                           flat=self.geo.flat,
                           )
