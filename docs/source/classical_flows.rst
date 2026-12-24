@@ -197,7 +197,7 @@ References
 Jets
 ====
 
-These two plane jets are described by the section `[jet]` of their configuration file, and computed with `les = True` (see :doc:`physical_models`).
+These plane jets are described by the section `[jet]` of their configuration file, and computed with `les = True` (see :doc:`physical_models`).
 They only need **nsfds3** and `ffmpeg`::
 
    nsfds3 solve -c subsonic.conf
@@ -238,3 +238,25 @@ Configuration: :download:`supersonic.conf <examples/jets/supersonic.conf>`. Pres
 .. raw:: html
 
    <video src="_static/jet_supersonic_wz.mp4" width="100%" controls loop muted></video>
+
+Jet along a plate
+-----------------
+
+A cold jet (-123 °C) leaves a nozzle at Mach 0.96, above a plate that is parallel to it. The nozzle and the plate are obstacles. The lower shear layer hits
+the plate, and the vortices go down behind its trailing edge.
+
+- `shock capture` is needed: without it, the simulation diverges when a strong vortex hits the plate. It does most of the dissipation (84 %).
+  The small scales are damped by the numerical scheme more than by the viscosity.
+- The boundary layers of the nozzle accelerate the jet, to Mach 0.98 at the exit. The pressure is up to 10 % above that of the fluid at rest in the nozzle, and
+  equal to it at the exit, within 2 %.
+- The simulation takes about two hours with 16 threads, and 8 GB on the disk. Reduce `nt` for a first try.
+
+Configuration: :download:`wall.conf <examples/jets/wall.conf>`. Pressure, then vorticity:
+
+.. raw:: html
+
+   <video src="_static/jet_wall_p.mp4" width="100%" controls loop muted></video>
+
+.. raw:: html
+
+   <video src="_static/jet_wall_wz.mp4" width="100%" controls loop muted></video>
