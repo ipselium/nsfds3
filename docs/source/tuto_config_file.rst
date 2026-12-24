@@ -35,7 +35,7 @@ This file can contain the following entries.
    name = None|func_name             # Function name for geometry
    kwargs = None|{}                  # Keyword arguments of the geometry function
    obstacles = None|[...]            # Obstacles: (origin, size), ...
-   immersed = None|[...]             # Obstacles that do not follow the grid (2d): {'circle': 0.3, 'center': (1, 1)}, ...
+   immersed = None|[...]             # Obstacles that do not follow the grid : {'circle': 0.3, 'center': (1, 1)}, ...
    force = True|False                # Force grid building
    curvname = None|func_name         # Function name for curvilinear coordinates
    bc = AWPP                         # Boundary conditions. Must be a mix of AWP
@@ -392,7 +392,7 @@ of the function `name` described below, if any. Wall sources need a python funct
 Curved or inclined obstacles
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-In 2d, rigid obstacles do not have to follow the grid. They are described in meters, from the point `origin` of the grid::
+Rigid obstacles do not have to follow the grid. They are described in meters, from the point `origin` of the grid::
 
    [geometry]
    immersed = [
@@ -400,7 +400,7 @@ In 2d, rigid obstacles do not have to follow the grid. They are described in met
        {'ellipse': (0.55, 0.13), 'center': (1.65, 0.65), 'angle': -25},
        ]
 
-`polygon` and `curve` are also available. They can move, with the key `motion`: `{'circle': 0.3, 'motion': {'velocity': (0., 30.), 'start': 0.01}}`. The page :doc:`immersed_walls` describes the options, the conditions to satisfy, the method, and its accuracy.
+`polygon` and `curve` are also available. In 3d, the shapes are `sphere`, `ellipsoid`, `box`, `torus`, and the previous ones with a `height`: `{'sphere': 0.1, 'center': (0.5, 0.5, 0.5)}`. In 2d, obstacles can move, with the key `motion`: `{'circle': 0.3, 'motion': {'velocity': (0., 30.), 'start': 0.01}}`. The page :doc:`immersed_walls` describes the options, the conditions to satisfy, the method, and its accuracy.
 
 Custom obstacles and transformations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

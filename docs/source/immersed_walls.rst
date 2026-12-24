@@ -4,8 +4,8 @@ Immersed walls
 
 .. note::
 
-   Fixed and moving obstacles are available in nsfds3, in two dimensions, with or without viscosity: see `Use in nsfds3`_, `Viscosity`_
-   and `Moving obstacles`_. The study that follows was made with a separate program, without viscosity.
+   Fixed and moving obstacles are available in nsfds3 in two dimensions, and fixed ones in three dimensions, with or without viscosity: see `Use in nsfds3`_,
+   `Three dimensions`_, `Viscosity`_ and `Moving obstacles`_. The study that follows was made with a separate program, without viscosity.
 
 The aim is to place in a cartesian grid an object whose surface does not coincide with the grid points, then to let it move. In such *immersed boundary*
 methods, the grid ignores the object, and the equations are modified in its neighbourhood instead [1]_ [2]_.
@@ -62,7 +62,7 @@ Obstacles are described in the section `[geometry]`, in degrees, and in meters f
 
 **Conditions**, checked before the calculation:
 
-- cartesian grid in 2d, with the same constant step along x and y around the obstacles;
+- cartesian grid, with the same constant step along all the axes around the obstacles;
 - the selective filter;
 - 11 points at least between two obstacles, and between an obstacle and the sides of the domain or the absorbing zones (16 with viscosity);
 - obstacles at least 5 points thick;
@@ -123,6 +123,93 @@ The error is divided by 6 to 9 when the step is halved from 22 to 44 points for 
 iteration takes 20 % longer on one core. On 4 cores, 23 to 50 % were measured, on a computer busy with other calculations: this value is not accurate.
 
 
+.. _solid_walls:
+
+Three dimensions
+================
+
+The same option describes fixed obstacles in a 3d grid. `center` has 3 values::
+
+   [geometry]
+   immersed = [
+       {'torus': (0.24, 0.07), 'angle': 75, 'axis': (0, 1, 0)},
+       {'sphere': 0.09, 'center': (0.33, 0.16, 0.0)},
+       {'box': (0.12, 0.2, 0.22), 'rounding': 0.03, 'center': (0.36, -0.19, 0.0), 'angle': 30},
+       {'circle': 0.1, 'height': 0.4, 'center': (-0.3, 0.0, 0.0)},
+       ]
+
+- `sphere`: radius;
+- `ellipsoid`: three half axes;
+- `box`: length, width and height. `rounding` is the radius of its edges and corners (0 by default: sharp edges);
+- `torus`: radius of the ring, and radius of its section;
+- `circle`, `ellipse`, `polygon` or `curve`, with `height`: cylinder whose section is this contour of the plane xy, and whose axis is z. `rounding` is the radius of all its edges.
+
+`angle` is the rotation in degrees around `axis`, which goes through `center` and is z by default. `nsfds3 show grid` checks the positions and draws the obstacles in 3d. In results and
+movies, they are drawn in the three planes that are shown; choose these planes with `-s` (`-s 80 68 68` for instance). The example *Solid obstacles in 3d* of the page :doc:`acoustics_examples` uses three shapes.
+
+The conditions are those of the two-dimensional case: 11 points around the obstacles (16 with viscosity), 5 points of thickness. **Obstacles cannot move in 3d.**
+
+**What changes.** The surface is described by the distance to it, whose slope is the normal. The tangential velocity is a vector and the curvature of the wall a tensor
+:math:`\mathbf{K}`: the slope of the pressure is :math:`\rho\, \mathbf{u} \cdot \mathbf{K} \cdot \mathbf{u}`. The polynomials of order 2 have 10 coefficients, fitted to 45 points of the fluid.
+
+**Accuracy without viscosity.** Pulse scattered by an obstacle whose size is one wavelength at the peak of its spectrum. The sphere is compared to the exact solution, a series of spherical functions, and
+the other shapes, which are inclined, to a calculation with 40 points per wavelength:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Points per wavelength
+     - 10
+     - 20
+     - 40
+   * - Sphere
+     - 18 %
+     - 3.0 %
+     - 0.43 %
+   * - Ellipsoid
+     - 34 %
+     - 5.5 %
+     - reference
+   * - Box, rounded edges
+     - 26 %
+     - 4.5 %
+     - reference
+   * - Box, sharp edges
+     - 26 %
+     - 5.8 %
+     - reference
+   * - Cylinder
+     - 23 %
+     - 5.7 %
+     - reference
+
+These errors were measured with a prototype, whose method is the same.
+
+**Accuracy with viscosity.** Drag coefficient of a sphere in a uniform flow, at a Mach number of 0.25, with `selective filter low-dissipation`:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Points per diameter
+     - 8
+     - 12
+     - Usual value
+   * - Reynolds number of 40
+     - 1.93
+     - 1.87
+     - 1.79
+   * - Reynolds number of 100
+     -
+     - 1.13
+     - 1.09
+
+The value with 8 points was obtained with nsfds3, the others with the prototype.
+
+**Stability.** A small noise decreases around all the shapes, with sharp edges, inner corners and holes: during 3,000 time steps without viscosity, and 1,000 with it.
+
+**Cost.** An iteration takes about 10 % longer for a sphere in 100 x 100 x 100 points without viscosity, on 4 cores. The share of the walls is larger in small grids: 45 % in 52 x 52 x 52 points.
+
+
 .. _viscous_walls:
 
 Viscosity
@@ -134,7 +221,7 @@ With `viscous fluxes = True`, the fluid sticks to the obstacles, and is driven b
    viscous fluxes = True
    selective filter low-dissipation = True      # Advised for thin boundary layers
 
-**What the solver does.** Beyond the walls, both components of the velocity are extrapolated so that they are zero at the wall, and the density follows from the
+**What the solver does.** Beyond the walls, all the components of the velocity are extrapolated so that they are zero at the wall, and the density follows from the
 temperature, whose slope or difference with the temperature at rest is zero. The usual kernels derive twice to obtain the viscous terms, and would go through the obstacle:
 up to 10 points from the walls, these terms are computed with compact second derivatives instead, whose half width goes from 2 to 5 points.
 
@@ -550,7 +637,8 @@ Limits
 - **The motion is imposed**: the forces of the fluid do not move the object.
 - **Mass and energy are conserved on average only**: a small error remains at each instant. No condition is imposed on the momentum given to the object.
 - The box of the balance must not contain a source, an absorbing zone or another object.
-- **Not tested yet**: thin objects, strong waves around a curved wall, three dimensions.
+- **Three dimensions**: obstacles are fixed.
+- **Not tested yet**: thin objects, strong waves around a curved wall.
 - **Thickness**: two layers of ghost points are needed inside the object along each direction of the grid.
 
 

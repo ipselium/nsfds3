@@ -137,7 +137,7 @@ def show(args, cfg, msh):
         print(cfg)
 
     elif args.show_command == 'grid':
-        if cfg.geo.immersed and len(msh.shape) == 2:
+        if cfg.geo.immersed:
             preview(cfg, msh)
         else:
             msh.show()

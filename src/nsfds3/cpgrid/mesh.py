@@ -90,7 +90,7 @@ def build_mesh(cfg):
 
     msh = CartesianGrid.from_cfg(cfg)
     if cfg.geo.immersed:
-        msh.outlines = cfg.geo.outlines     # Only used to draw them
+        msh.outlines, msh.solids = cfg.geo.outlines, cfg.geo.solids     # Only used to draw them
     return msh
 
 

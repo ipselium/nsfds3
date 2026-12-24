@@ -1,4 +1,4 @@
-"""Rigid walls that do not coincide with the grid (immersed walls), in 2d.
+"""Rigid walls that do not coincide with the grid (immersed walls), in 2d. See :py:mod:`nsfds3.solver.solids` in 3d.
 
 The points beyond the wall that are used by the schemes (ghosts) are extrapolated from the fluid, with polynomials of order 2 that satisfy
 the conditions of the wall: no flow through it, and a slope of the pressure given by its curvature. This is the ROD method
@@ -193,8 +193,11 @@ class Immersed:
         values = () if values is None else (values, ) if isinstance(values, dict) else values
         if not isinstance(values, (tuple, list)):
             raise ValueError('immersed: a sequence of shapes is expected')
+        from nsfds3.solver.solids import Solid      # It needs this module
         self.values = tuple(values)
-        self.shapes = [Shape(value, file) for value in self.values]
+        solid = [isinstance(value, dict) and bool({*Solid.KINDS, 'height'} & set(value)) for value in self.values]
+        self.shapes = [Solid(value) if s else Shape(value, file) for value, s in zip(self.values, solid)]
+        self.solid = any(solid)
 
     def __bool__(self):
         return bool(self.shapes)
@@ -212,15 +215,20 @@ class Immersed:
         return any(shape.motion for shape in self.shapes)
 
     def outlines(self, step, t=0., dt=None):
-        """Points of each contour, in meters, at the time t (s)."""
-        return [shape.contour(step, shape.pose(t, dt)[0, :, 0] if t and shape.motion else None)[:, :2] for shape in self.shapes]
+        """Points of each contour, in meters, at the time t (s). In 2d only."""
+        return [] if self.solid else [shape.contour(step, shape.pose(t, dt)[0, :, 0] if t and shape.motion else None)[:, :2] for shape in self.shapes]
 
     def check(self, cfg):
         """Check that the other options can be used with these obstacles."""
         if not self:
             return
-        if cfg.ndim != 2 or cfg.geo.flat:
-            raise ValueError('immersed: only available in 2d')
+        if cfg.geo.flat:
+            raise ValueError('immersed: not available with flat')
+        flat = [shape.kind for shape in self.shapes if isinstance(shape, Shape)]
+        if cfg.ndim == 3 and flat:
+            raise ValueError(f'immersed: {flat[0]} is a 2d shape. Give its `height` along z, or use sphere, ellipsoid, box or torus')
+        if cfg.ndim == 2 and self.solid:
+            raise ValueError('immersed: sphere, ellipsoid, box, torus and `height` are only available in 3d')
         for name, used in (('curvname', cfg.geo.curvname), ('wall losses', cfg.sol.losses), ('les', cfg.sol.les),
                            ('selective filter = False', not cfg.sol.flt), ('medium = water', cfg.tp.medium == 'water'), ('relaxation', cfg.relaxation),
                            ('[flow], without viscous fluxes', cfg.flow and not cfg.sol.vsc), ('[jet]', cfg.jet), ('[atmosphere]', cfg.atmosphere)):
@@ -250,6 +258,16 @@ def nearest(contour, points):
     normal[radial] = (sign[:, None] * out / np.maximum(distance, 1e-30)[:, None])[radial]
     normal /= np.hypot(*normal.T)[:, None]
     return sign * distance, foot, normal, np.where(corner, 0., contour[index, 8]), corner & (sign < 0)
+
+
+def faces(contour):
+    """Smallest thickness of a contour, and smallest distance between two of its faces through the fluid, in grid steps. Infinite beyond MARGIN."""
+    middle, normal = (contour[:, :2] + contour[:, 2:4]) / 2, contour[:, 4:6]
+    pairs = cKDTree(middle).query_pairs(MARGIN, output_type='ndarray').reshape(-1, 2)
+    pairs = pairs[(normal[pairs[:, 0]] * normal[pairs[:, 1]]).sum(1) < -0.7]
+    gap = middle[pairs[:, 1]] - middle[pairs[:, 0]]
+    way, size = (gap * normal[pairs[:, 0]]).sum(1), np.hypot(*gap.T)
+    return size[way < 0].min(initial=np.inf), size[way > 0].min(initial=np.inf)
 
 
 def hollows(contour):
@@ -421,12 +439,12 @@ class Placement:
         if shape.kind == 'polygon' and not shape.rounding and self.turns[n]:
             self._add('corners', f'{name} turns, and its sharp corners are not accurate. Use `rounding`', n)
         contour = shape.local_contour(STEP * self.step)
-        middle, normal = (contour[:, :2] + contour[:, 2:4]) / 2, contour[:, 4:6]
-        pairs = cKDTree(middle).query_pairs(MARGIN * self.step, output_type='ndarray').reshape(-1, 2)
-        pairs = pairs[(normal[pairs[:, 0]] * normal[pairs[:, 1]]).sum(1) < -0.7]
-        gap = middle[pairs[:, 1]] - middle[pairs[:, 0]]
-        way, size = (gap * normal[pairs[:, 0]]).sum(1), np.hypot(*gap.T)
-        thickness, hole = size[way < 0].min(initial=np.inf), size[way > 0].min(initial=np.inf)
+        contour[:, :4] /= self.step
+        self._check_faces(n, *[size * self.step for size in faces(contour)])
+
+    def _check_faces(self, n, thickness, hole):
+        """Thickness, and distance between two faces, in meters."""
+        name = self._name(n)
         if thickness < THICKNESS * self.step:
             self._add('thickness', f'{name} is {thickness:.3g} m thick: at least {THICKNESS} grid steps are needed. Refine the grid (steps of {thickness / THICKNESS:.2g} m), or make it thicker', n, found=thickness, needed=THICKNESS, step=thickness / THICKNESS)
         if hole < MARGIN * self.step:
@@ -435,8 +453,8 @@ class Placement:
     def _check_sides(self, n, shape, msh, bc):
         """Distance to the sides of the domain and to the absorbing zones."""
         points, margin = self.points[n], self._margin(n)
-        for i, axis in enumerate((np.asarray(msh.x), np.asarray(msh.y))):
-            part = regular_part(axis, self.step, points[0, :, i].mean())
+        for i, axis in enumerate([np.asarray(getattr(msh, name)) for name in 'xyz'[:len(self.SIDES)]]):
+            part = regular_part(axis, self.step, (points[0, :, i].min() + points[0, :, i].max()) / 2)
             if part is None:
                 self._add('side', 'the grid must be regular around the obstacles', n, zone='irregular')
                 return
@@ -498,6 +516,9 @@ def flow_around(cfg, msh, velocity):
 
     A uniform flow stopped at once by the walls would make a strong wave. Here, the stream function is constant on each wall: the divergence is zero.
     """
+    if msh.ndim == 3:
+        from nsfds3.solver.solids import flow_around as around
+        return around(cfg, msh, velocity)
     u, v = velocity
     axes = np.asarray(msh.x), np.asarray(msh.y)
     x, y = np.meshgrid(*axes, indexing='ij')

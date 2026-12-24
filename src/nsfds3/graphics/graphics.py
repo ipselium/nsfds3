@@ -191,6 +191,7 @@ class MeshViewer:
             if kwargs.get('obstacles'):
                 self.objects(*args, obs[0], **kwargs.get('kwargs_obstacles'))
                 self.objects(*args, obs[1], alpha=0.1, facecolor='k')
+                self._solids(*args, slices)
 
             self.objects(*args, self.msh.buffer, **kwargs.get('kwargs_buffer'))
             if not kwargs.get('buffer'):
@@ -203,6 +204,18 @@ class MeshViewer:
                             self.msh.paxis[indices[1]].max())
 
         return fig, ax_xy, ax_xz, ax_zy, ax_bar
+
+    def _solids(self, ax, axes, indices, slices):
+        """Section of the immersed obstacles by a plane. Opaque: some points inside these obstacles are only used by the schemes."""
+        u, v = axes[indices[0]], axes[indices[1]]
+        missing, = {0, 1, 2} - set(indices)
+        points = _np.zeros((*u.shape, 3))
+        points[..., indices[0]], points[..., indices[1]], points[..., missing] = u, v, axes[missing]
+        for solid in getattr(self.msh, 'solids', ()):
+            distance = solid.distance(points, min(self.msh.steps))
+            if distance.min() < 0:
+                ax.contourf(u, v, distance, levels=[-_np.inf, 0], colors=['0.85'], zorder=100)
+                ax.contour(u, v, distance, levels=[0], colors='k', linewidths=1.5, zorder=101)
 
     def _frame2d(self, cbar=False, **kwargs):
 
@@ -788,7 +801,7 @@ class PlyViewer:
         self.shape = obj.shape
         self.ndim = len(self.shape)
         self.obstacles = obj.obstacles
-        self.outlines = getattr(obj, 'outlines', ())
+        self.outlines, self.solids = getattr(obj, 'outlines', ()), getattr(obj, 'solids', ())
         self.traces = []
 
         self.x = getattr(obj, 'x', _np.arange(self.shape[0]))
@@ -965,6 +978,10 @@ class PlyViewer:
                                        showscale=False,
                                        flatshading=True   # to hide the triangles
                                        ))
+
+            for n, solid in enumerate(self.solids, 1):
+                (x, y, z), (i, j, k) = [values.T for values in solid.surface(_np.ptp(solid.extent(min(self.x[1] - self.x[0], 1)), axis=0).max() / 40)]
+                data.append(_go.Mesh3d(x=x, y=y, z=z, i=i, j=j, k=k, color='gray', name=f'immersed {n}', opacity=1, flatshading=False))
 
         if domains:
             if bounds:

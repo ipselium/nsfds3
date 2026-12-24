@@ -7,6 +7,7 @@ from rich import print
 from rich.markup import escape
 
 from nsfds3.solver.immersed import ADVISED, Placement, highest_frequency
+from nsfds3.solver.solids import SolidPlacement
 
 COPIES = 8              # Positions drawn for each moving obstacle
 
@@ -14,10 +15,10 @@ COPIES = 8              # Positions drawn for each moving obstacle
 def describe(cfg, msh, placement):
     """Description of the simulation: list of sentences, and list of advices."""
     c0, step = placement.c0, min(msh.steps)
-    size = [axis[last] - axis[first] for axis, (first, last) in zip((msh.x, msh.y), useful(msh))]
+    size = [axis[last] - axis[first] for axis, (first, last) in zip([getattr(msh, name) for name in 'xyz'[:msh.ndim]], useful(msh))]
     unit = lambda value: f'{value:.4g} m'
-    text = [f'Domain: {unit(size[0])} x {unit(size[1])}' + (', without the absorbing zones' if 'A' in msh.bc else ''),
-            f'Grid: {msh.shape[0]} x {msh.shape[1]} points, steps of {unit(step)}',
+    text = ['Domain: ' + ' x '.join(map(unit, size)) + (', without the absorbing zones' if 'A' in msh.bc else ''),
+            f'Grid: {" x ".join(map(str, msh.shape))} points, steps of {unit(step)}',
             f'Duration: {cfg.sol.nt * cfg.seconds * 1e3:.4g} ms, {cfg.sol.nt} iterations']
     frequency, advices = highest_frequency(cfg), []
     if frequency:
@@ -92,7 +93,7 @@ def draw(cfg, msh, placement=None):
 
 def preview(cfg, msh):
     """Describe the simulation in the terminal, and draw the obstacles."""
-    placement = Placement(cfg, msh)
+    placement = (SolidPlacement if msh.ndim == 3 else Placement)(cfg, msh)
     text, advices = describe(cfg, msh, placement)
     print('\n'.join(text))
     for advice in advices:
@@ -101,5 +102,8 @@ def preview(cfg, msh):
         print(f'[bold red]Problem[/]: {escape(problem.message)}')
     if not placement.problems:
         print('[bold green]The obstacles are well placed.[/]')
-    draw(cfg, msh, placement)
-    plt.show()
+    if msh.ndim == 3:
+        msh.show()
+    else:
+        draw(cfg, msh, placement)
+        plt.show()

@@ -6,6 +6,7 @@ Non-regression tests of the solver. Run them with::
     python -m unittest tests/test_regressions.py
 """
 
+import ast
 import contextlib
 import ctypes
 import importlib
@@ -36,7 +37,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import plotly.graph_objects as go
 from scipy.optimize import root
-from scipy.special import jv, jvp, yv, yvp
+from scipy.special import eval_legendre, jv, jvp, spherical_jn, spherical_yn, yv, yvp
 
 from libfds import cfdtd
 from libfds.cfdtd import cFdtd
@@ -58,6 +59,8 @@ from nsfds3.solver.walls import derivative, half_order
 from nsfds3.graphics.preview import draw, preview
 from nsfds3.solver.immersed import Placement, PlacementError, Shape, extrapolation
 from nsfds3.solver.motion import Motion
+from nsfds3.solver.solids import Solid
+from nsfds3.solver.solids import extrapolation as extrapolation3d
 from nsfds3.utils import Hdf5Wrapper, misc
 from nsfds3.utils.fdutils import fd_coefficients
 
@@ -3087,6 +3090,220 @@ class ViscousImmersedObstacles(unittest.TestCase):
         self.fdtd(close, solver='viscous fluxes=False\n')
         with self.assertRaisesRegex(ValueError, '16 grid steps'):
             self.fdtd(close)
+
+
+class SolidObstacles(unittest.TestCase):
+    """Option `immersed` in 3d: rigid and fixed obstacles that do not coincide with the grid."""
+
+    SPHERE = "{'sphere': 0.0712, 'center': (0.0023, 0.0041, -0.0017)}"
+    SHAPES = ("{'sphere': 0.07}", "{'ellipsoid': (0.1, 0.06, 0.05), 'angle': 40., 'axis': (1., 2., 3.)}", "{'box': (0.12, 0.08, 0.1), 'angle': 30., 'axis': (1., 1., 0.)}",
+              "{'box': (0.12, 0.08, 0.1), 'rounding': 0.02}", "{'torus': (0.09, 0.03), 'angle': 20., 'axis': (0., 1., 0.)}",
+              "{'circle': 0.05, 'height': 0.12, 'rounding': 0.01, 'angle': 90., 'axis': (0., 1., 0.)}",
+              "{'polygon': ((-0.08, -0.08), (0.08, -0.08), (0.08, 0.), (0., 0.), (0., 0.08), (-0.08, 0.08)), 'height': 0.1}")
+
+    def fdtd(self, immersed=SPHERE, shape=(50, 48, 46), bc='WWWWWW', step=0.01, geometry='', solver='', viscous=False, extra='', nt=100, directory=None, resume=False, run=False):
+        cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps=({step}, {step}, {step})\norigin={tuple(s // 2 for s in shape)}\nbc={bc}\nimmersed={immersed}\n{geometry}'
+                       f'[solver]\nnt={nt}\nns={nt}\nviscous fluxes={viscous}\nresume={resume}\n{solver}[sources]\n{"" if "origin" in extra else "on=False"}\n{extra}', directory)
+        fdtd = FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
+        if run:
+            fdtd.run()
+        return fdtd
+
+    @staticmethod
+    def noise(fdtd, nt, level=1e-6):
+        """Pressure and density after a small initial noise."""
+        rng, fluid, solver, tp = np.random.default_rng(1), fdtd.immersed.fluid, fdtd.csolver, fdtd.cfg.tp
+        np.asarray(solver.re)[...] *= 1 + level * rng.normal(size=fluid.shape) * fluid
+        np.asarray(solver.r)[...] *= 1 + level * rng.normal(size=fluid.shape) * fluid
+        for it in range(1, nt + 1):
+            fdtd.cfg.sol.it = it
+            fdtd._eulerian_fluxes()
+            fdtd._viscous_fluxes()
+            fdtd._selective_filter()
+            fdtd._shock_capture()
+        fdtd._vorticity()
+        return (np.asarray(solver.p) / tp.p0 - 1)[fluid], (np.asarray(solver.r) / tp.rho0 - 1)[fluid]
+
+    def test_exact_solution(self):
+        """Pulse scattered by a sphere, against the series of spherical functions. The peak of its spectrum has 16 points per wavelength."""
+        width, radius, center, source = 16 / 2 / np.pi, 8., np.array([.23, .41, -.17]), np.array([-22., 0., 0.])
+        sphere, waves = f"{{'sphere': {radius / 100}, 'center': {tuple((center / 100).tolist())}}}", []
+        for immersed in ('None', sphere):           # The difference of the two removes the reflections of the sides
+            fdtd = self.fdtd(immersed, (75, 57, 57), solver='vorticity=False\nshock capture=False\n')
+            points = np.stack(np.meshgrid(*[axis * 100 for axis in (fdtd.msh.x, fdtd.msh.y, fdtd.msh.z)], indexing='ij'), -1)
+            pulse = np.exp(-((points - source)**2).sum(-1) / 2 / width**2)
+            if immersed != 'None':
+                pulse *= fdtd.immersed.fluid
+            np.asarray(fdtd.csolver.re)[...] += pulse / (fdtd.cfg.tp.gamma - 1)
+            np.asarray(fdtd.csolver.p)[...] += pulse
+            for it in range(1, 76):
+                fdtd.cfg.sol.it = it
+                fdtd._eulerian_fluxes()
+                fdtd._selective_filter()
+            waves.append(np.array(fdtd.csolver.p))
+        time = 75 * fdtd.cfg.dt * fdtd.cfg.tp.c0 * 100
+
+        points = points - center
+        r = np.linalg.norm(points, axis=-1)
+        zone = np.random.default_rng(0).permutation(np.argwhere((r > radius + 1.5) & (r < 2 * radius)))[:800]
+        zone = tuple(zone.T)
+        r, points = r[zone], points[zone]
+        source = source - center
+        distance = np.linalg.norm(source)
+        cosine = points @ source / r / distance
+        wave = lambda x: x * np.exp(-x**2 / 2 / width**2)
+        k, x = np.linspace(0, 6 / width, 161)[1:], np.linspace(-8, 8, 1001) * width
+        spectrum = -(np.exp(1j * k[:, None] * x) * wave(x)).sum(1) * (x[1] - x[0]) / 2
+        hankel = lambda n, z, derivative=False: spherical_jn(n, z, derivative) + 1j * spherical_yn(n, z, derivative)
+        exact = 0
+        with np.errstate(all='ignore'):
+            for n in range(25):
+                factor = -1j * k * (2 * n + 1) * spherical_jn(n, k * radius, True) / hankel(n, k * radius, True) * hankel(n, k * distance) * spectrum * np.exp(-1j * k * time)
+                exact = exact + np.nan_to_num(factor[:, None] * hankel(n, k[:, None] * r)).sum(0).real * eval_legendre(n, cosine) * (k[1] - k[0]) / np.pi
+        scattered = (waves[1] - waves[0])[zone]
+        self.assertLess(np.linalg.norm(scattered - exact) / np.linalg.norm(exact), 0.08)
+
+    def test_noise(self):
+        """A small noise vanishes around all the shapes, and the shock capture ignores them."""
+        for shape in self.SHAPES:
+            with self.subTest(shape=shape):
+                p, r = self.noise(self.fdtd(shape), 150)
+                self.assertLess(p.std(), 6e-7)
+                self.assertLess(abs(r).max(), 1e-5)
+
+    def test_viscosity(self):
+        """With viscosity, the noise vanishes too, and the fluid does not slip along the walls."""
+        for shape, options in ((self.SHAPES[2], ''), (self.SPHERE, 'isothermal walls=True\n')):
+            with self.subTest(shape=shape):
+                fdtd = self.fdtd(shape.replace('0.', '0.0000'), (54, 52, 52), step=1e-6, viscous=True, solver=f'shock capture=False\nselective filter low-dissipation=True\n{options}')
+                p, r = self.noise(fdtd, 100)
+                self.assertLess(p.std(), 3e-7)
+                self.assertLess(abs(r).max(), 3e-6)
+        arrays = fdtd.immersed.arrays
+        np.testing.assert_array_equal(arrays['wn'], arrays['wt'])
+        self.assertFalse(arrays['wb'].any())
+
+    def test_viscous_terms(self):
+        """Compact viscous terms are those of the usual kernels, away from the walls."""
+        fields = []
+        for near in (True, False):
+            fdtd = self.fdtd("{'sphere': 6.1e-6}", (54, 54, 54), step=1e-6, viscous=True)
+            solver, arrays = fdtd.csolver, dict(fdtd.immersed.arrays)
+            chosen = (np.minimum.reduce([arrays[name] for name in ('vx', 'vy', 'vz')]) == 5) & (arrays['vc'] == 4)
+            if not near:                # The farthest points only are given back to the usual kernels
+                keep = arrays['viscous'] == arrays['viscous'][0]
+                arrays |= {name: arrays[name][keep] for name in ('viscous', 'vx', 'vy', 'vz', 'vc')}
+                solver.set_immersed(arrays)
+            x, y, z = [2 * np.pi * axis / 40e-6 for axis in fdtd.msh.paxis]
+            r, velocity = np.asarray(solver.r), [np.sin(x + 2 * y) * np.cos(z), np.cos(x) * np.sin(y - z), np.sin(2 * x) * np.sin(z + y)]
+            energy = np.asarray(solver.re) * (1 + 0.01 * np.cos(x - y + z))
+            for name, u in zip(('ru', 'rv', 'rw'), velocity):
+                np.asarray(getattr(solver, name))[...] = r * u
+            np.asarray(solver.re)[...] = energy + r * sum(u**2 for u in velocity) / 2
+            before = [np.array(getattr(solver, name)) for name in ('ru', 'rv', 'rw', 're')]
+            fdtd._eulerian_fluxes()     # It copies the fields for the usual kernels
+            r[...] = fdtd.cfg.tp.rho0
+            for name, old in zip(('ru', 'rv', 'rw', 're'), before):
+                np.asarray(getattr(solver, name))[...] = old
+            fdtd._viscous_fluxes()
+            index = np.unravel_index(fdtd.immersed.arrays['viscous'][chosen], r.shape)
+            far = np.linalg.norm([axis[index] for axis in fdtd.msh.paxis], axis=0) > 15.5e-6
+            fields.append([(np.asarray(getattr(solver, name)) - old)[index][far] for name, old in zip(('ru', 'rv', 'rw', 're'), before)])
+        for compact, usual in zip(*fields):
+            self.assertGreater(np.abs(usual).max(), 0)
+            self.assertLess(np.linalg.norm(compact - usual) / np.linalg.norm(usual), 2e-3)
+
+    def test_surfaces(self):
+        """Distances, normals and curvatures are consistent, and the points of the surfaces are on them."""
+        rng = np.random.default_rng(0)
+        for shape in self.SHAPES:
+            with self.subTest(shape=shape):
+                solid = Solid(ast.literal_eval(shape) | {'center': (0.1, 0.2, 0.3)})
+                surface, triangles = solid.surface(0.01)
+                self.assertLess(abs(solid.distance(surface, 0.01)).max(), 0.02)
+                self.assertLess(triangles.max(), len(surface))
+                low, high = solid.extent(0.01)
+                np.testing.assert_allclose([surface.min(0), surface.max(0)], [low, high], atol=0.006)
+                points = surface[rng.integers(len(surface), size=500)] + rng.uniform(-0.015, 0.005, (500, 3))
+                distance, normal, curvature, _ = solid.wall(points, 0.01)
+                slope = np.stack([(solid.distance(points + e, 0.01) - solid.distance(points - e, 0.01)) / 2e-3 for e in 1e-5 * np.eye(3)], 1)
+                self.assertLess(np.quantile(np.linalg.norm(slope - normal, axis=1), 0.9), 0.05)
+                foot = points - 0.01 * distance[:, None] * normal
+                bend = np.stack([(solid.wall(foot + e, 0.01)[1] - solid.wall(foot - e, 0.01)[1]) / 2e-2 for e in 1e-4 * np.eye(3)], 2)
+                self.assertLess(np.median(np.linalg.norm(bend - curvature, axis=(1, 2))), 0.01)
+
+    def test_weights(self):
+        """Polynomials of order 2 that satisfy the conditions of the wall are extrapolated exactly."""
+        rng, normal = np.random.default_rng(0), np.array([[1., 2., -2.]]) / 3
+        points = rng.uniform(-4, 4, (1, 45, 3))
+        n = points[0] @ normal[0]
+        t = points[0] @ np.cross(normal[0], (1., 0., 0.))
+        wn, wt, wb, wp, factor = extrapolation3d(points, normal, np.array([-1.3]), np.array([False]))
+        self.assertAlmostEqual(wn[0] @ (2 * n - t + 0.3 * n**2 + n * t - t**2), -2.6 + 0.3 * 1.69)
+        self.assertAlmostEqual(wt[0] @ (3 + n - t + n**2), 3 - 1.3 + 1.69)
+        self.assertAlmostEqual(wb[0] @ (3 + n - t + n**2), 3)
+        self.assertAlmostEqual(wp[0] @ (5 + 0.7 * n + 2 * t - n**2) + 0.7 * factor[0], 5 - 0.7 * 1.3 - 1.69)
+
+    def test_initial_flow(self):
+        """The uniform flow goes around the obstacle: no divergence, and nothing on its walls."""
+        fdtd = self.fdtd("{'sphere': 6.1e-6}", (60, 60, 60), step=1e-6, viscous=True, extra='[flow]\nvelocity=(30., 0., 10.)\n')
+        velocity = [np.asarray(getattr(fdtd.csolver, name)) / np.asarray(fdtd.csolver.r) for name in ('ru', 'rv', 'rw')]
+        r = np.linalg.norm(fdtd.msh.paxis, axis=0) / 1e-6
+        speed = np.sqrt(sum(u**2 for u in velocity))
+        self.assertLess(speed[(r > 6.5) & (r < 7.5)].max(), 12)
+        self.assertAlmostEqual(velocity[0][-8, 30, 30], 30, delta=5)
+        divergence = sum(np.gradient(u, axis=axis) for axis, u in enumerate(velocity))
+        self.assertLess(abs(divergence[(r > 9) & (r < 25)]).max(), 0.05)
+
+    def test_file_and_resume(self):
+        """The configuration can be written, and a simulation continues with the same results."""
+        source = 'origin=((8, 8, 8), )\nS0=(100., )\nBx=(0.04, )\nBy=(0.04, )\nBz=(0.04, )\n'
+        whole = self.fdtd(extra=source, nt=20, run=True)
+        with tempfile.TemporaryDirectory() as directory:
+            half = self.fdtd(extra=source, nt=10, directory=directory, run=True)
+            path = pathlib.Path(directory) / 'copy.conf'
+            half.cfg.write(path)
+            self.assertEqual(CfgSetup(path).geo, half.cfg.geo)
+            second = self.fdtd(extra=source, nt=20, directory=directory, resume=True, run=True)
+        np.testing.assert_allclose(second.csolver.p, whole.csolver.p, rtol=1e-12)
+        self.assertGreater(abs(np.asarray(whole.csolver.p) - whole.cfg.tp.p0).max(), 1)
+
+    def test_views(self):
+        """Obstacles are drawn in the planes that cut them, and in 3d."""
+        fdtd = self.fdtd(nt=2, run=True)
+        for slices, count in (((25, 24, 23), 3), ((25, 24, 3), 2)):
+            with MPLViewer(fdtd.cfg) as viewer, mock.patch.object(plt, 'show'):
+                viewer.show(iteration=2, slices=slices)
+                self.assertEqual(sum(any(c.get_zorder() == 101 for c in ax.collections) for ax in plt.gcf().axes), count)
+            plt.close('all')
+        with mock.patch.object(go.Figure, 'show', autospec=True) as show:
+            PlyViewer(fdtd.msh).show()
+        self.assertIn('immersed 1', [trace.name for trace in show.call_args.args[0].data])
+        with mock.patch.object(plt, 'show'), mock.patch('nsfds3.graphics.preview.print') as text:
+            preview(fdtd.cfg, fdtd.msh)
+        plt.close('all')
+        self.assertIn('well placed', text.call_args.args[0])
+
+    def test_errors(self):
+        sphere = "{'sphere': 0.05, 'center': (%s, 0., 0.)}"
+        for message, kwargs in (('right side of the domain', dict(immersed=sphere % 0.15)), ('top side of the domain', dict(immersed="{'box': (0.1, 0.1, 0.3)}")),
+                                ('of the grid', dict(immersed=sphere % 0., geometry='obstacles=[((34, 20, 20), (5, 5, 5))]\n')), ('thick', dict(immersed="{'box': (0.1, 0.1, 0.04)}")),
+                                ('two faces', dict(immersed="{'torus': (0.08, 0.03)}")), ('two obstacles', dict(immersed=f"[{sphere % -0.02}, {sphere % 0.02}]")),
+                                ('one of', dict(immersed="{'cube': 1.}")), ('2d shape', dict(immersed="{'circle': 0.05}")), ('only move in 2d', dict(immersed="{'sphere': 0.05, 'motion': {'velocity': (1., 0., 0.), 'start': 1.}}")),
+                                ('positive', dict(immersed="{'sphere': -1.}")), ('rounding', dict(immersed="{'box': (0.1, 0.1, 0.1), 'rounding': 0.06}")), ('center', dict(immersed="{'sphere': 0.05, 'center': (0., 0.)}")),
+                                ('can not be used', dict(immersed="{'sphere': 0.05, 'rounding': 0.01}")), ('16 grid steps', dict(viscous=True)), ('without viscous', dict(extra='[flow]\nvelocity=(10., 0., 0.)\n'))):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.fdtd(**kwargs)
+        with self.assertRaisesRegex(ValueError, 'only available in 3d'):
+            make_cfg(f'[geometry]\nshape=(50, 50)\nsteps=(0.01, 0.01)\nbc=WWWW\nimmersed={self.SPHERE}\n[solver]\nviscous fluxes=False\n')
+
+    def test_solver_checks_its_arrays(self):
+        fdtd = self.fdtd()
+        arrays = fdtd.immersed.arrays
+        for message, changes in (('out of the domain', {'near': arrays['near'] * 0}), ('out of the domain', {'support': arrays['support'] + 10**6}), ('inconsistent', {'hx': arrays['hx'][1:]}),
+                                 ('inconsistent', {'hz': arrays['hz'] + 1}), ('inconsistent', {'wn': arrays['wn'][1:]})):
+            with self.subTest(changes=list(changes)), self.assertRaisesRegex(ValueError, message):
+                fdtd.csolver.set_immersed(arrays | changes)
 
 
 class MovingObstacles(unittest.TestCase):

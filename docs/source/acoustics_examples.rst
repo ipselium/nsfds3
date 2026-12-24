@@ -144,6 +144,20 @@ Configuration: :download:`immersed.conf <examples/acoustics/immersed.conf>`
 
    <video src="_static/immersed.mp4" width="100%" controls loop muted></video>
 
+Solid obstacles in 3d
+---------------------
+
+A harmonic source on the axis of an inclined ring. The waves go through and around it, and meet a sphere and a rounded box. The grid ignores the obstacles (option
+`immersed`). The wavelength is 16 points. See :ref:`Three dimensions <solid_walls>` for the shapes.
+
+Configuration: :download:`solids.conf <examples/acoustics/solids.conf>`. The simulation took 13 minutes on 8 cores of a busy computer. The movie shows the planes that go through the center of the ring::
+
+   nsfds3 make movie p -s 80 68 68 -c solids.conf
+
+.. raw:: html
+
+   <video src="_static/solids.mp4" width="100%" controls loop muted></video>
+
 Moving obstacles
 ----------------
 

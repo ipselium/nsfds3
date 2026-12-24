@@ -408,6 +408,11 @@ class Geometry:
         return self.immersed.outlines(0.4 * min(self.steps))
 
     @property
+    def solids(self):
+        """Immersed obstacles in 3d: sequence of :py:class:`nsfds3.solver.solids.Solid`."""
+        return self.immersed.shapes if self.immersed.solid else []
+
+    @property
     def flat(self):
         """Describe how a 3d configuration parameters are converted to a 2d configuration.
 
