@@ -770,6 +770,7 @@ class CfgSetup:
         temperature                 -> self.jet.temperature = None
         pressure                    -> self.jet.pressure = 1
         excitation                  -> self.jet.excitation = 0.02
+        plane                       -> self.jet.plane = False
 
         [probes]
         variables                   -> self.prb.vars = ()
@@ -1169,6 +1170,7 @@ class CfgSetup:
                        temperature=CFG_JET.getlit('temperature', None),
                        pressure=CFG_JET.getfloat('pressure', 1.),
                        excitation=CFG_JET.getfloat('excitation', 0.02),
+                       plane=CFG_JET.getboolean('plane', False),
                        geo=self.geo)
 
         CFG_IMP = self._cfg['impedance']

@@ -16,7 +16,7 @@ Next version (not released yet)
 - `wall losses` and `[impedance]` are available on curvilinear grids.
 - New section `[averages]`: time averages over a whole number of periods (acoustic streaming, mean flow, sound level), computed
   during the simulation. See :doc:`tuto_config_file`.
-- New section `[jet]`: subsonic and supersonic jets, in 2d and 3d. It requires a version of **libfds** more recent than 1.2.1. See :doc:`tuto_config_file`.
+- New section `[jet]`: subsonic and supersonic jets, in 2d and 3d (round or plane). It requires a version of **libfds** more recent than 1.2.1. See :doc:`tuto_config_file`.
 - New option `les`: large eddy simulations by the selective filter, with the dissipation done by the viscosity and by the filter.
 - Eulerian fluxes are computed by bands that remain in the cache of the processor when it is faster: large grids mostly. Results are identical.
 - The search for the best number of threads is shorter on computers with many processors: only a few numbers are tried.

@@ -1321,6 +1321,32 @@ class LargeEddies(unittest.TestCase):
                     gradients = [np.gradient(v, 1e-4, axis=i)[tuple(axes)] for i, v in enumerate(velocity)]
                     self.assertLess(abs(sum(gradients)).max(), 0.12 * abs(gradients[0]).max())
 
+    def test_plane_jet(self):
+        """Plane jet in 3d: same fields as in 2d without excitation, and vortices that depend on z with it."""
+        fields = []
+        for ndim in (2, 3):
+            shape, bc = (70, 60, 24)[:ndim], 'AAAAPP'[:2 * ndim]
+            text = (f'[geometry]\nshape={shape}\nsteps={(1e-4, 1e-4, 3e-4)[:ndim]}\nbc={bc}\nbz grid points=15\n'
+                    'obstacles=[(' + str((30, 40, 0)[:ndim]) + ', ' + str((12, 20, 24)[:ndim]) + ')]\n'
+                    '[jet]\nvelocity=170.\nradius=8e-4\nthickness=1e-4\ncenter=22\nplane=True\nexcitation={}\n'
+                    '[solver]\nnt=40\nns=40\ncfl=0.4\n[files]\noverwrite=True\n[sources]\non=False\n')
+            cfg = make_cfg(text.format(0.))
+            self.assertEqual(cfg.jet.center, (22, 12)[:ndim - 1])
+            fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
+            fdtd.run()
+            fields.append([np.array(getattr(fdtd.csolver, name)) for name in ('r', 'ru', 'rv', 're')])
+        for plane, extruded in zip(*fields):
+            # Values inside the obstacle are not used
+            plane[31:42, 41:60] = extruded[31:42, 41:60] = 0
+            np.testing.assert_allclose(extruded, np.repeat(plane[..., None], 24, axis=2), rtol=1e-9, atol=1e-9 * abs(plane).max())
+        self.assertLess(abs(np.asarray(fdtd.csolver.rw)).max(), 1e-9)
+
+        cfg = make_cfg(text.format(0.02))
+        fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
+        fdtd.run()
+        self.assertGreater(abs(np.asarray(fdtd.csolver.rw)).max(), 1e-3)
+        self.assertTrue(np.isfinite(np.asarray(fdtd.csolver.p)).all())
+
     def test_jet_resume(self):
         """Same fields after a simulation in two parts."""
         fields = []

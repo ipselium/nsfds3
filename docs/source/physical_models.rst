@@ -304,7 +304,7 @@ Jets
 ====
 
 The section `[jet]` brings the fields of the left absorbing zone back to those of a jet of axis :math:`x`, instead of the fluid at rest. With :math:`d` the
-distance to the axis (:math:`|y|` in 2d: the jet is then plane), :math:`r_0` the radius, and :math:`\delta_\theta` the momentum thickness of the shear layers:
+distance to the axis (:math:`|y|` in 2d, or with `plane = True`: the jet is then plane), :math:`r_0` the radius, and :math:`\delta_\theta` the momentum thickness of the shear layers:
 
 .. math::
 
@@ -322,11 +322,12 @@ Without disturbance, the shear layers would remain laminar for a long time. At e
    G = \exp \left[ - \ln 2\, \frac{(x - x_e)^2 + (d - r_0)^2}{b^2} \right]
 
 where :math:`\alpha` is `excitation`, and :math:`b` is 3 steps of the grid. In 3d, these are vortex rings, with the first 4 azimuthal modes.
+For a plane jet in 3d (`plane = True`), :math:`\epsilon_n` is also random along :math:`z`.
 
 In the right absorbing zone, the fluid is brought back to the mean flow that enters it, computed during the simulation over the last :math:`50\, r_0 / U_j`,
 and to the pressure :math:`p_0`.
 
-- The nozzle is not described: the profile is imposed in the absorbing zone.
+- The nozzle is not described: the profile is imposed in the absorbing zone. The lips of a plane nozzle can be added with obstacles.
 - In 2d, the vortices pair without breaking into turbulence. They are larger and louder than those of a round jet: this is not a prediction of the noise.
 
 Large eddy simulations

@@ -189,6 +189,7 @@ A jet enters by the left side of the domain and leaves by the right one, which m
    cfl = 0.4
 
 - The momentum thickness of the shear layers must be at least half a step of the grid.
+- In 3d, the jet is round. With `plane = True`, it is plane and does not depend on :math:`z`: use periodic boundaries along :math:`z` (`bc = AAAAPP`).
 - `pressure` different from 1 gives the shock cells of a jet that is not perfectly expanded. Keep `shock capture = True` for supersonic jets, and disable it for
   subsonic ones: it would damp the vortices.
 - The jet crosses the whole domain from the first iteration. The first vortices must leave before the flow is studied.

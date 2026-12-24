@@ -32,15 +32,18 @@ class Jet:
         Static pressure of the jet, divided by that of the fluid at rest
     excitation: float, optional
         Strength of the random vortices added to the shear layers, relative to the velocity of the jet
+    plane: bool, optional
+        If True, the jet of a 3d simulation is plane, and does not depend on z. Round by default. Always plane in 2d.
     """
 
-    ATTRS = ('velocity', 'radius', 'center', 'thickness', 'temperature', 'pressure', 'excitation')
+    ATTRS = ('velocity', 'radius', 'center', 'thickness', 'temperature', 'pressure', 'excitation', 'plane')
 
-    def __init__(self, velocity=0., radius=0., center=None, thickness=None, temperature=None, pressure=1., excitation=0.02, geo=None):
+    def __init__(self, velocity=0., radius=0., center=None, thickness=None, temperature=None, pressure=1., excitation=0.02, plane=False, geo=None):
         self.velocity, self.radius = velocity, radius
         self.thickness = radius / 20 if thickness is None else thickness
         self.temperature, self.pressure, self.excitation = temperature, pressure, excitation
         self.center = center
+        self.plane = plane
         if velocity:
             self._check(geo)
 
@@ -56,11 +59,12 @@ class Jet:
         if self.center is None:
             self.center = tuple(n // 2 for n in geo.shape[1:])
         if isinstance(self.center, int):
-            self.center = (self.center, )
+            self.center = (self.center, *(n // 2 for n in geo.shape[2:] if self.plane))
         if len(self.center) != ndim - 1 or not all(0 <= c < n for c, n in zip(self.center, geo.shape[1:])):
             raise ValueError(f'jet: center must be a tuple of {ndim - 1} indices of the grid')
-        if self.thickness < 0.5 * max(geo.steps[1:]):
-            raise ValueError(f'jet: shear layers are too thin for this grid. Thickness must be at least {0.5 * max(geo.steps[1:]):.2e} m')
+        step = geo.steps[1] if self.plane else max(geo.steps[1:])
+        if self.thickness < 0.5 * step:
+            raise ValueError(f'jet: shear layers are too thin for this grid. Thickness must be at least {0.5 * step:.2e} m')
 
     def __bool__(self):
         return self.velocity > 0
@@ -74,8 +78,8 @@ class Jet:
     __repr__ = __str__
 
     def distance(self, msh):
-        """Distance to the axis."""
-        axes = msh.paxis[1:]
+        """Distance to the axis, or to the middle plane of a plane jet."""
+        axes = msh.paxis[1:2] if self.plane else msh.paxis[1:]
         return np.sqrt(sum((ax - ax[(0, *self.center)])**2 for ax in axes))
 
     def fields(self, cfg, msh):
@@ -139,6 +143,9 @@ class JetDriver:
         for array, value in zip(self.arrays, (r, r * u)):
             array[...] = np.where(fluid, value, array)
         self.arrays[-1][...] = np.where(fluid, self.internal + r * u**2 / 2, self.arrays[-1])
+        # The jet already goes out
+        self.mean[...] = [array[self.entry] for array in self.arrays[:-1]]
+        self._let_out()
 
     def _let_out(self):
         """Mean flow that goes out."""
@@ -158,7 +165,7 @@ class JetDriver:
         dr = distance - self.jet.radius
         vortex = 2 / width * np.exp(-np.log(2) * (dx**2 + dr**2) / width**2) * self.jet.excitation * self.jet.velocity
         axes = [ax[self.box] - ax[(0, *self.jet.center)] for ax in msh.paxis[1:]]
-        if msh.ndim == 2:
+        if msh.ndim == 2 or self.jet.plane:
             # One vortex on each side of the axis
             self.modes = [side(axes[0], 0) for side in (np.greater, np.less)]
             self.vortex = [vortex * dr, -vortex * dx * np.sign(axes[0])]
@@ -176,7 +183,9 @@ class JetDriver:
             mean += self.rate * (field[self.entry] - mean)
         self._let_out()
         if self.jet.excitation:
-            strength = np.random.default_rng(it).uniform(-1, 1, len(self.modes))
+            # The strength of the vortices of a plane jet is random along z: they become three-dimensional
+            shape = (len(self.modes), self.arrays[0].shape[2]) if self.ndim == 3 and self.jet.plane else len(self.modes)
+            strength = np.random.default_rng(it).uniform(-1, 1, shape)
             strength = sum(s * mode for s, mode in zip(strength, self.modes))
             r, *momentum, re = [field[self.box] for field in self.arrays]
             for m, velocity in zip(momentum, self.vortex):
