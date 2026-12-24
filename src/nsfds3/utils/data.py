@@ -118,6 +118,19 @@ def get_pressure(r=None, ru=None, rv=None, rw=None, re=None, gamma=1.4):
     return p
 
 
+def probe_positions(cfg, msh, locs):
+    """Positions of the probes [m]. If the domain follows the wave, they can be beyond its initial position."""
+    out = []
+    for loc in locs:
+        loc = [int(i) for i in loc]
+        if getattr(getattr(cfg, 'atmosphere', None), 'window_velocity', 0):
+            position = [msh.x[msh.bz_n] + (loc[0] - msh.bz_n) * msh.dx, *(ax[i] for ax, i in zip(msh.axis[1:], loc[1:]))]
+        else:
+            position = [ax[tuple(loc)] for ax in msh.paxis]
+        out.append(position)
+    return _np.array(out)
+
+
 def get_probes(cfg, save=False):
     """Get probe location and values from cfg file.
 
@@ -155,8 +168,8 @@ def get_probes(cfg, save=False):
         locs = fn['probe_locations'][...].tolist()
         if not locs:
             return _np.array([]), _np.array([]), _np.array([])
-        locs = _np.array([[msh.paxis[k][tuple(c)] for k in range(cfg.ndim)] for c in locs])
-        values = fn['probe_values'][...] - cfg.tp.p0
+        locs = probe_positions(cfg, msh, locs)
+        values = fn['probe_values'][...] - fn.attrs['p0']
     time = _np.arange(cfg.sol.nt) * cfg.dt
 
     if save:
@@ -186,7 +199,7 @@ def check_view(view, volumic=True, vorticity=True):
     """
 
     views = ['r', 'ru', 'rv', 'rw', 're', 'wx', 'wy', 'wz',
-             'p', 'rho', 'vx', 'vy', 'vz', 'e']
+             'p', 'rho', 'vx', 'vy', 'vz', 'e', 'phi']
 
     if view == 'rho':
         view = 'r'
@@ -460,6 +473,14 @@ class Hdf5Wrapper:
         iteration = closest_index(iteration, self.ns, self.nt)
         view = check_view(view, self.volumic, self.vorticity)
 
+        if view == 'phi':
+            # Acoustic pressure divided by the square root of the static density
+            if 'static_r' not in self.data:
+                raise ValueError('phi is only available with a stratified atmosphere')
+            p = self.get('p', iteration)
+            density = self.data['static_r'][...]
+            return p / _np.sqrt(density if self.volumic else density[:, None])
+
         if view == 'p' and self.data.get('p_it0'):
             return (self.data[f"p_it{iteration}"][...]).transpose(self.T) - self.p0
 
@@ -473,6 +494,8 @@ class Hdf5Wrapper:
             else:
                 rw = None
             p = get_pressure(r=r, ru=ru, rv=rv, rw=rw, re=re, gamma=self.gamma)
+            if 'static_p' in self.data:
+                p -= self.data['static_p'][...]
             return p.transpose(self.T) - self.p0
 
         elif view in ['vx', 'vy', 'vz', 'e']:
@@ -482,6 +505,11 @@ class Hdf5Wrapper:
 
         elif view in ['r', 'ru', 'rv', 'rw', 're', 'wx', 'wy', 'wz']:
             return (self.data[f"{view}_it{iteration}"][...]).transpose(self.T)
+
+    def offset(self, iteration=0):
+        """Distance travelled along x by the domain, if it follows the wave [m]."""
+        name = f'offset_it{closest_index(iteration, self.ns, self.nt)}'
+        return float(self.data[name][()]) if name in self.data else 0.
 
     def averages(self, name='vx', iteration=None):
         """Get time averages (section `[averages]` of the configuration).
@@ -547,6 +575,7 @@ class FieldWrapper:
 
     def __init__(self, fld):
         self.fld = fld
+        self.p0 = fld.p0
         if isinstance(fld, cfdtd.cFdtd2d):
             self.volumic = False
             self.T = (1, 0)
@@ -576,7 +605,7 @@ class FieldWrapper:
         view = check_view(view, self.volumic, self.vorticity)
 
         if view == 'p':
-            return _np.array(self.fld.p).transpose(self.T) - self.fld.p0
+            return (_np.array(self.fld.p) - self.p0).transpose(self.T)
 
         elif view in ['r', 'ru', 'rv', 'rw', 're', 'wx', 'wy', 'wz']:
             return _np.array(getattr(self.fld, view)).transpose(self.T)

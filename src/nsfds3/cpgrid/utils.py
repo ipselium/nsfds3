@@ -169,6 +169,34 @@ def parse_geo(shape, steps, origin, bc, bz_n):
     return shape, steps, origin, bc
 
 
+def parse_stretch(stretch, shape):
+    """Check the stretching of the grid: {side: (index, rate), ...}. Steps grow by `rate` from this index to this side."""
+    if not stretch:
+        return None
+    sides = ('left', 'right', 'front', 'back', 'bottom', 'top')[:2 * len(shape)]
+    if not isinstance(stretch, dict) or not all(isinstance(v, (tuple, list)) and len(v) == 2 for v in stretch.values()):
+        raise ValueError("stretch: {side: (index, rate), ...} expected, as {'top': (100, 0.02)}")
+    for side, (index, rate) in stretch.items():
+        if side not in sides:
+            raise ValueError(f'stretch: {side} is not one of {", ".join(sides)}')
+        if not isinstance(index, int) or not 0 <= index < shape[sides.index(side) // 2]:
+            raise ValueError(f'stretch: index of {side} must be into the domain')
+        if not 0 < rate <= 0.1:
+            raise ValueError(f'stretch: rate of {side} must be between 0 and 0.1')
+    return {side: (index, float(rate)) for side, (index, rate) in stretch.items()}
+
+
+def stretch_axis(axis, step, low=None, high=None):
+    """Replace the steps of this axis before the index `low[0]`, and after the index `high[0]`, by growing ones. The others do not move."""
+    steps, anchor = _np.diff(axis), low[0] if low else 0
+    if low:
+        steps[:low[0]] = step * (1 + low[1]) ** _np.arange(low[0], 0, -1)
+    if high:
+        steps[high[0]:] = step * (1 + high[1]) ** _np.arange(1, len(steps) - high[0] + 1)
+    stretched = _np.append(0, _np.cumsum(steps))
+    return stretched - stretched[anchor] + axis[anchor]
+
+
 def check_bz(shape, bz_n, bc):
     """Check that buffer zone size is consistent."""
     if not all([n - bz_n * (bc[2*i:2*i + 2].count('A')) > 11 for i, n in enumerate(shape)]):

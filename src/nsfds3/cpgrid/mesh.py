@@ -117,6 +117,9 @@ class CartesianGrid:
         Order of the streching function
     stencil : int, optional
         Size of the finite difference stencil [obsolete].
+    stretch : dict, optional
+        {side: (index, rate), ...}: from this index to this side (left, right, front, back, bottom, top), each step is
+        larger than the previous one by this rate. It replaces the stretching of the absorbing zone of this side.
 
     Note
     ----
@@ -133,7 +136,7 @@ class CartesianGrid:
 
     def __init__(self, shape, steps=None, origin=None, bc=None, obstacles=None,
                  bz_n=20, bz_stretch_factor=2, bz_stretch_order=3, bz_filter_order=3.,
-                 stencil=11, free=True):
+                 stencil=11, free=True, stretch=None):
 
         self.obstacles = [] if obstacles is None else obstacles
         self.bz_n = bz_n
@@ -143,6 +146,7 @@ class CartesianGrid:
         self.stencil = stencil
         self.free = free
         self.shape, self.steps, self.origin, self.bc = utils.parse_geo(shape, steps, origin, bc, bz_n)
+        self.stretch = utils.parse_stretch(stretch, self.shape)
 
         self.ndim = len(shape)
         self._set_attributes(('nx', 'ny', 'nz'), self.shape)
@@ -275,6 +279,11 @@ class CartesianGrid:
         self.x *= self.dx
         self.y *= self.dy
 
+        sides = getattr(self, 'stretch', None) or {}
+        if sides:
+            self.x = utils.stretch_axis(self.x, self.dx, sides.get('left'), sides.get('right'))
+            self.y = utils.stretch_axis(self.y, self.dy, sides.get('front'), sides.get('back'))
+
         self.x -= self.x[self.origin[0]]
         self.y -= self.y[self.origin[1]]
 
@@ -285,6 +294,8 @@ class CartesianGrid:
             if self.bc[5] == 'A':
                 self.z[-self.bz_n:] *= stretch
             self.z *= self.dz
+            if sides:
+                self.z = utils.stretch_axis(self.z, self.dz, sides.get('bottom'), sides.get('top'))
             self.z -= self.z[self.origin[2]]
 
         if self.ndim == 3:

@@ -46,6 +46,7 @@ from nsfds3.cpgrid import build_mesh
 from nsfds3.graphics import MPLViewer
 from nsfds3.utils import misc
 from nsfds3.solver import CfgSetup, CustomInitialConditions
+from nsfds3.solver.atmosphere import AtmosphereDriver
 from nsfds3.solver.averages import Recorder
 from nsfds3.solver.flow import Driver
 from nsfds3.solver.jet import JetDriver
@@ -120,6 +121,9 @@ class FDTD:
         if cfg.jet and not hasattr(cfdtd.cFdtd2d, 'absorb_to'):
             raise RuntimeError('jet: a more recent version of libfds is needed')
 
+        if cfg.atmosphere and not hasattr(cfdtd.cFdtd2d, 'set_atmosphere'):
+            raise RuntimeError('atmosphere: a more recent version of libfds is needed')
+
         self._check_filter()
         self._check_cfl()
         self._check_boundary_layers()
@@ -134,15 +138,21 @@ class FDTD:
 
         for source in self.cfg.src.tes:
             source.set_evolution(time)
+            last = numpy.flatnonzero(source.evolution)
+            if cfg.atmosphere.window_velocity and len(last) and time[last[-1]] > cfg.atmosphere.window_start:
+                raise ValueError(f'atmosphere: sources are active until t = {time[last[-1]]:.4g} s. The domain can not move before (`window start`)')
 
         # Initialize solver ()
         self.csolver = cFdtd(self.cfg, self.msh, ics=self.ics)
+        self.atmosphere = AtmosphereDriver(cfg, msh, self.csolver, self.ics.has_old_fields) if cfg.atmosphere else None
         self.driver = Driver(cfg.flow, msh, self.csolver, cfg.dt)
         self.walls = Walls(cfg, msh, self.csolver) if cfg.sol.losses or cfg.impedance else None
         self.jet = JetDriver(cfg, msh, self.csolver) if cfg.jet else None
         self.budget = Budget(cfg, msh, self.csolver) if cfg.sol.les else None
         self.relaxation = Relaxation(cfg, msh, self.csolver) if cfg.relaxation else None
         self.averages = Recorder(cfg.avg, self.csolver, msh.ndim, 1 / (cfg.avg.frequency * cfg.seconds)) if cfg.avg else None
+        if self.averages and self.atmosphere:
+            self.averages.p0 = self.atmosphere.static
         if not self.ics.has_old_fields:
             self.driver.move_walls(0)
             if self.jet:
@@ -189,10 +199,33 @@ class FDTD:
         The measured limit of `cfl * msh.distortion` is about 1. Waves are faster with a flow.
         """
         distortion = self.msh.distortion * (1 + max(numpy.linalg.norm(self.cfg.flow.velocity or 0), self.cfg.jet.velocity) / self.cfg.tp.c0)
+        if self.cfg.atmosphere:
+            base = self.cfg.atmosphere.base(self.cfg.tp, self.msh)
+            distortion = self.msh.distortion * (base['c'] + numpy.hypot(base['wind'], base['crosswind'])).max() / self.cfg.tp.c0
+            self._check_diffusion(base)
         if not self.quiet and self.cfg.sol.cfl * distortion > limit:
             print('[bold bright_magenta]Warning : time step may be too large to be stable on this grid '
                   f'(effective cfl of {self.cfg.sol.cfl * distortion:.2f}).\n'
                   f'Set `cfl` to {int(100 * limit / distortion) / 100:.2f} or less.')
+
+    def _check_diffusion(self, base, limit=0.25):
+        """Warn if the time step is too large for the viscosity of the upper atmosphere.
+
+        Note
+        ----
+        Viscous fluxes are integrated once per iteration. The thermal diffusion of a wave described by about 3 points per wavelength is
+        stable if gamma / Pr * nu * dt * sum(1.9 / step)^2 < 2.
+        """
+        if self.quiet or not self.cfg.sol.vsc:
+            return
+        tp = self.cfg.tp
+        temperature = base['c']**2 / (tp.gamma * tp.R)
+        viscosity = tp.mu0 * (temperature / tp.Tref)**1.5 * (tp.Tref + tp.Ssu) / (temperature + tp.Ssu) / base['r'] * self.cfg.atmosphere.gravity_profile(self.msh)[1]
+        vertical = numpy.gradient(self.msh.axis[-1])
+        fourier = (viscosity * (1 / vertical**2 + sum(1 / step**2 for step in self.cfg.geo.steps[:-1]))).max() * self.cfg.dt
+        if fourier > limit:
+            print(f'[bold bright_magenta]Warning : time step may be too large for the viscosity of the upper atmosphere (Fourier number of {fourier:.2f}).\n'
+                  f'Set `cfl` to {self.cfg.sol.cfl * limit / fourier:.2g} or less, or reduce the altitude of the domain.')
 
     def _wall_step(self):
         """Largest distance between a wall and the first points of the fluid (0 without wall)."""
@@ -215,7 +248,7 @@ class FDTD:
         smaller than the grid step at the lowest frequency of the simulation, and thus at all frequencies.
         The attenuation in a duct is then up to 15 times too high.
         """
-        if self.quiet or not self.cfg.sol.vsc or not self.cfg.sol.nt:
+        if self.quiet or not self.cfg.sol.vsc or not self.cfg.sol.nt or self.cfg.atmosphere:
             return
         step = self._wall_step()
         delta = numpy.sqrt(self.cfg.tp.mu / self.cfg.tp.rho0 / (numpy.pi * self.cfg.frequencies[0]))
@@ -272,6 +305,8 @@ class FDTD:
                 self._relaxation()
                 self._vorticity()
                 self._averages()
+                if self.atmosphere:
+                    self.atmosphere.update(self.cfg.sol.it)
                 if not self.cfg.sol.it % self.cfg.sol.ns:
                     self._save()
                     self._log()
@@ -355,7 +390,15 @@ class FDTD:
         """Update probes."""
         if self.cfg.prb:
             for n, c in enumerate(self.cfg.prb):
-                self.probes[n, self.cfg.sol.it % self.cfg.sol.ns] = self.csolver.p[tuple(c)]
+                value = 0.
+                if self.atmosphere:
+                    # Acoustic pressure, null out of the domain that follows the wave
+                    c = (c[0] - self.atmosphere.shift, *c[1:])
+                    if 0 <= c[0] < self.msh.shape[0]:
+                        value = self.csolver.p[tuple(c)] - self.atmosphere.static[c[-1]]
+                else:
+                    value = self.csolver.p[tuple(c)]
+                self.probes[n, self.cfg.sol.it % self.cfg.sol.ns] = value
 
     @misc.timer
     def _save(self, force=False):
@@ -398,7 +441,11 @@ class FDTD:
                     self.sfile.create_dataset(f'wy_it{self.cfg.sol.it}', data=self.csolver.wy)
 
         if self.cfg.sol.save_p:
-            self.sfile.create_dataset(f'p_it{self.cfg.sol.it}', data=self.csolver.p)
+            pressure = self.csolver.p if not self.atmosphere else numpy.asarray(self.csolver.p) - self.atmosphere.static
+            self.sfile.create_dataset(f'p_it{self.cfg.sol.it}', data=pressure)
+
+        if self.atmosphere:
+            self.sfile.create_dataset(f'offset_it{self.cfg.sol.it}', data=self.atmosphere.shift * self.cfg.geo.steps[0])
 
         if self.budget and self.cfg.sol.it:
             self.sfile.create_dataset(f'les_it{self.cfg.sol.it}', data=self.budget.values)
@@ -437,7 +484,7 @@ class FDTD:
             self.sfile.create_dataset(f'rw_it{self.cfg.sol.it}', data=self.csolver.rw)
         if self.walls:
             self.sfile.create_dataset(f'walls_it{self.cfg.sol.it}', data=self.walls.state)
-        for name in ('jet', 'relaxation', 'averages'):
+        for name in ('jet', 'relaxation', 'averages', 'atmosphere'):
             if getattr(self, name):
                 self.sfile.create_dataset(f'state_{name}_it{self.cfg.sol.it}', data=getattr(self, name).state)
 
@@ -477,7 +524,7 @@ class FDTD:
             self._delete_iterations(self.cfg.sol.it + 1)
             if self.walls and f'walls_it{self.cfg.sol.it}' in self.sfile:
                 self.walls.state = self.sfile[f'walls_it{self.cfg.sol.it}'][:]
-            for name in ('jet', 'relaxation', 'averages'):
+            for name in ('jet', 'relaxation', 'averages', 'atmosphere'):
                 if getattr(self, name) and f'state_{name}_it{self.cfg.sol.it}' in self.sfile:
                     getattr(self, name).state = self.sfile[f'state_{name}_it{self.cfg.sol.it}'][:]
             probes = numpy.zeros((len(self.cfg.prb), self.cfg.sol.nt))
@@ -505,7 +552,14 @@ class FDTD:
             self.sfile.attrs['dt'] = self.cfg.dt
             self.sfile.attrs['nt'] = self.cfg.sol.nt
             self.sfile.attrs['ns'] = self.cfg.sol.ns
-            self.sfile.attrs['p0'] = self.cfg.tp.p0
+            # Pressure of a stratified atmosphere is saved without its static part
+            self.sfile.attrs['p0'] = 0. if self.atmosphere else self.cfg.tp.p0
+            if self.atmosphere:
+                self.sfile.create_dataset('static_p', data=self.atmosphere.static)
+                for name, value in self.atmosphere.base.items():
+                    if name != 'p':
+                        self.sfile.create_dataset(f'static_{name}', data=value)
+                self.sfile.create_dataset('static_z', data=self.msh.axis[-1])
             self.sfile.attrs['gamma'] = self.cfg.tp.gamma
 
             probes = numpy.zeros((len(self.cfg.prb), self.cfg.sol.nt))
@@ -518,6 +572,8 @@ class FDTD:
     def show(self, view='p', vmin=None, vmax=None, **kwargs):
         """Show results."""
         viewer = MPLViewer(self.cfg, data=self.csolver)
+        if self.atmosphere:
+            viewer.data.p0 = self.atmosphere.static
         viewer.show(view=view, vmin=vmin, vmax=vmax, **kwargs)
 
 

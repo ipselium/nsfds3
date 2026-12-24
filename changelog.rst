@@ -11,6 +11,8 @@ Changes
   boundaries, more accurate in viscous boundary layers. The default filter does not change.
 - New section flow: uniform flow, driving force, moving walls and initial fields. A flow through absorbing
   zones needs libfds > 1.2.1.
+- New section atmosphere: gravity, profiles of celerity and wind, domain that follows the wave. Needs libfds > 1.2.1.
+- New options stretch (geometry) and explosion (evolution of the sources). New view phi.
 - New option medium = water: propagation in water, with the equation of Tait.
 - New option obstacles: obstacles can be described in the configuration file, without python file.
 - GridError gives the kind and the location of the problem.

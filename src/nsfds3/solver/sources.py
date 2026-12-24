@@ -265,6 +265,28 @@ class CustomInitialConditions:
         return str(self)
 
 
+class Explosion:
+    """Time evolution of an explosive source: sin(w t) (1 - cos(2 w t)) during half a period, with w = 2 pi frequency.
+
+    Far from the source, the acoustic pressure is an N wave (R. Sabatini et al., J. Acoust. Soc. Am. 140, 2016). In the
+    configuration file: `evolution = (('explosion', frequency), )`."""
+
+    def __init__(self, frequency):
+        if not frequency > 0:
+            raise ValueError('explosion: frequency must be positive')
+        self.frequency = float(frequency)
+        self.__name__ = f'explosion_{self.frequency}'
+
+    def __call__(self, t):
+        phase = 2 * numpy.pi * self.frequency * numpy.asarray(t)
+        return numpy.where((phase >= 0) & (phase <= numpy.pi), numpy.sin(phase) * (1 - numpy.cos(2 * phase)), 0.)
+
+    @property
+    def description(self):
+        """How this evolution is written in the configuration file."""
+        return 'explosion', self.frequency
+
+
 class Source:
     r"""Parameters for Super Gaussian Acoustic sources. This class is not 
     intended to be instantiated or modified directly. It is used by SourceSet to

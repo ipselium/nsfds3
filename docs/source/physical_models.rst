@@ -330,6 +330,43 @@ and to the pressure :math:`p_0`.
 - The nozzle is not described: the profile is imposed in the absorbing zone. The lips of a plane nozzle can be added with obstacles.
 - In 2d, the vortices pair without breaking into turbulence. They are larger and louder than those of a round jet: this is not a prediction of the noise.
 
+Stratified atmosphere
+=====================
+
+The section `[atmosphere]` gives a base state that only depends on the altitude :math:`z`, in hydrostatic balance [5]_ [6]_:
+
+.. math::
+
+   \frac{d \bar p}{dz} = - \bar \rho g, \qquad \bar \rho = \frac{\gamma \bar p}{\bar c^2}, \qquad \bar{\mathbf{u}} = (\bar u(z), \bar v(z), 0)
+
+where :math:`\bar c`, :math:`\bar u` and :math:`\bar v` are given. This balance is subtracted from the equations. With :math:`p' = p - \bar p` and :math:`\rho' = \rho - \bar \rho`:
+
+.. math::
+
+   \frac{\partial \rho \mathbf{u}}{\partial t} + \nabla \cdot (\rho \mathbf{u} \otimes \mathbf{u}) + \nabla p' = - \rho' g\, \mathbf{e}_z + \nabla \cdot \boldsymbol{\tau}(\mathbf{u}'), \qquad
+   \frac{\partial \rho E}{\partial t} + \nabla \cdot \left[ (\rho E + p)\, \mathbf{u} \right] = - \rho g w + \dots
+
+- The derivative of :math:`\bar p` is computed with the finite differences of the solver: the base state is steady, to the rounding errors.
+- The viscous stresses and the heat flux are those of the perturbations :math:`\mathbf{u}'` and :math:`T'`. The wind and the temperature would otherwise diffuse.
+- The selective filter and the shock capture are applied to the perturbations of the conservative variables.
+- In the upper absorbing zone, gravity goes from :math:`g` to :math:`-g`, and the viscosity decreases to 0.
+
+With `mass source = True`, the sources bring the mass of a sound wave with the energy :math:`\Lambda`, and no hot air stays at the source:
+
+.. math::
+
+   \left. \frac{\partial \rho}{\partial t} \right|_{source} = \frac{\gamma - 1}{\bar c^2}\, \Lambda
+
+A strong source also leaves dense air on the ground, that spreads under its own weight. This flow must be resolved: with a source of 300 kPa and 0.2 Hz, its mass is conserved with 4 steps of the grid or more
+in the half width `Bx`, and it grows without limit with 2 or less, with a pressure of several kPa close to the source. On such a grid, use `mass source = False`: the sound wave is the same (12 % on
+its peak in this case, 6 % on its spectrum at 0.1 Hz) and this flow is about ten times weaker.
+
+**Shock capture.** The amplitude of the waves relative to :math:`\bar p` changes by orders of magnitude with the altitude. The usual sensor is then replaced by another one [5]_, which only depends on the shape
+of the wave: it compares the smoothness of the pressure on the sub-stencils of a WENO scheme. The largest strength of the filter is `shock strength`.
+
+- The molecular relaxation is not taken into account: it matters above about 1 Hz.
+- Waves that are short relative to the mean free path, in the upper thermosphere, are out of the scope of these equations.
+
 Large eddy simulations
 ======================
 
@@ -441,3 +478,9 @@ References
 
 .. [4] C. Bogey, C. Bailly, "Large eddy simulations of transitional round jets: influence of the Reynolds number on flow development and energy
        dissipation", Physics of Fluids, Volume 18, 065101, 2006.
+
+.. [5] R. Sabatini, O. Marsden, C. Bailly, C. Bogey, "A numerical study of nonlinear infrasound propagation in a windy atmosphere", Journal of
+       the Acoustical Society of America, Volume 140, Issue 1, 2016, Pages 641-656.
+
+.. [6] R. Sabatini, O. Marsden, C. Bailly, O. Gainville, "Three-dimensional direct numerical simulation of infrasound propagation in the Earth's
+       atmosphere", Journal of Fluid Mechanics, Volume 859, 2019, Pages 754-789.

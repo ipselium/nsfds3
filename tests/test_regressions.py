@@ -46,6 +46,7 @@ from nsfds3.cpgrid.utils import GridError
 from nsfds3.graphics import MPLViewer
 from nsfds3.materials import Air
 from nsfds3.solver import CfgSetup, CustomInitialConditions, FDTD
+from nsfds3.solver.atmosphere import interpolate
 from nsfds3.solver.averages import Averages, weights
 from nsfds3.solver.flow import SIDES
 from nsfds3.solver.impedance import Material
@@ -2586,6 +2587,174 @@ class Graphics(unittest.TestCase):
                     viewer.movie(view=view, dpi=40)
                     self.assertGreater((cfg.files.directory / f'test_{view}.mkv').stat().st_size, 1000)
 
+
+
+class StratifiedAtmosphere(unittest.TestCase):
+    """Section `[atmosphere]`: gravity, profiles, propagation over long distances."""
+
+    PROFILES = 'gravity=9.81\ncelerity=((0., 340.), (12000., 300.), (30000., 330.), (60000., 290.))\n'
+    WIND = 'wind=((0., 0.), (15000., 20.), (30000., -10.), (60000., 40.))\n'
+
+    def fdtd(self, shape=(60, 80), steps=None, bc=None, atmosphere=PROFILES, geometry='', solver='', sources='on=False\n',
+             nt=100, ns=None, probes='', directory=None, run=True):
+        ndim = len(shape)
+        origin = tuple([s // 2 for s in shape[:-1]] + [0])
+        cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps={steps or (500., ) * ndim}\norigin={origin}\nbc={bc or "PP" * (ndim - 1) + "WA"}\n'
+                       f'bz grid points=15\n{geometry}[atmosphere]\n{atmosphere}[solver]\nnt={nt}\nns={ns or nt}\nvorticity=False\n{solver}'
+                       f'[sources]\n{sources}[probes]\n{probes}', directory)
+        solver = FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
+        if run:
+            solver.run()
+        return solver
+
+    def pressure(self, solver):
+        return np.asarray(solver.csolver.p) - solver.atmosphere.static
+
+    def test_hydrostatic(self):
+        """Isothermal atmosphere: the pressure decreases exponentially with the scale height."""
+        fdtd = self.fdtd(atmosphere='gravity=9.81\n', bc='PPWW', run=False)
+        tp, z = fdtd.cfg.tp, fdtd.msh.axis[-1]
+        expected = tp.p0 * np.exp(-tp.gamma * 9.81 * z / tp.c0**2)
+        np.testing.assert_allclose(fdtd.atmosphere.base['p'], expected, rtol=1e-12)
+        np.testing.assert_allclose(fdtd.atmosphere.static, expected, rtol=1e-12)
+
+    def test_interpolation(self):
+        """Cubic splines, with or without their second derivatives, on arrays of any shape."""
+        z = np.linspace(0, 3, 24).reshape(4, 6)
+        cubic = [(x, x**3 - 2 * x, 6 * x) for x in (0., 1., 2.5, 3.)]
+        np.testing.assert_allclose(interpolate(cubic, z), z**3 - 2 * z, atol=1e-12)
+        np.testing.assert_allclose(interpolate([(0, 1.), (1, 3.), (3, 7.)], z), 1 + 2 * z, atol=1e-12)
+        np.testing.assert_allclose(interpolate([(0, 1.), (1, 3.)], [-5, 9]), [1, 3])
+
+    def test_steady(self):
+        """Nothing must happen without sources, in spite of gravity, wind, viscosity, and stretched grids."""
+        for shape in ((40, 100), (24, 22, 80)):
+            wind = self.WIND + ('crosswind=((0., 0.), (20000., 15.), (60000., -5.))\n' if len(shape) == 3 else '')
+            for bc in ('PP' * (len(shape) - 1) + 'WA', 'AA' * (len(shape) - 1) + 'WA'):
+                with self.subTest(shape=shape, bc=bc):
+                    if 'AA' in bc:
+                        shape = tuple(max(s, 60) for s in shape)
+                    fdtd = self.fdtd(shape, bc=bc, atmosphere=self.PROFILES + wind, geometry=f'stretch={{"{"back" if len(shape) == 2 else "top"}": (30, 0.02)}}\n', nt=300)
+                    self.assertEqual(fdtd.msh.axis[-1][30], 30 * 500)
+                    relative = abs(self.pressure(fdtd) / fdtd.atmosphere.static).max()
+                    self.assertLess(relative, 1e-10)
+                    self.assertLess(abs(np.asarray(fdtd.csolver.rv if len(shape) == 2 else fdtd.csolver.rw)).max(), 1e-8)
+
+    def test_uniform(self):
+        """Without gravity and with a uniform celerity, the solution must be that of the usual solver."""
+        for shape in ((70, 60), (45, 42, 40)):
+            out = []
+            for atmosphere in ('', 'celerity=((0., 340.), )\nshock strength=0.\n'):
+                fdtd = self.fdtd(shape, atmosphere=atmosphere, bc='W' * (2 * len(shape)), nt=80, solver='shock capture=False\nviscous fluxes=False\n', run=False)
+                if not atmosphere:
+                    c0 = fdtd.cfg.tp.c0
+                atmosphere = atmosphere.replace('340.', repr(float(c0)))
+                source = f'on=True\ntype=pulse\norigin=({", ".join(str(s // 2) for s in shape)}, )\nS0=10.\nBx=1500.\nBy=1500.\nBz=1500.\n'
+                fdtd = self.fdtd(shape, atmosphere=atmosphere, bc='W' * (2 * len(shape)), nt=80, sources=source,
+                                 solver='shock capture=False\nviscous fluxes=False\n')
+                out.append(self.pressure(fdtd) if fdtd.atmosphere else np.asarray(fdtd.csolver.p) - fdtd.cfg.tp.p0)
+            with self.subTest(shape=shape):
+                self.assertGreater(abs(out[0]).max(), 0.1)
+                self.assertLess(abs(out[1] - out[0]).max(), 2e-3 * abs(out[0]).max())
+
+    def test_vertical_wave(self):
+        """Pulse that goes up in an isothermal atmosphere: w sqrt(rho) is the solution of the equation of Klein-Gordon."""
+        for shape in ((24, 400), (16, 16, 400)):
+            solver = self.fdtd(shape, steps=(100., ) * len(shape), nt=500, atmosphere='gravity=9.81\n',
+                               solver='shock capture=False\nviscous fluxes=False\n', run=False)
+            z, base, tp = solver.msh.axis[-1], solver.atmosphere.base, solver.cfg.tp
+            r, c = base['r'], base['c'][0]
+            p = 0.1 * np.exp(-((z - 8000) / 700)**2)
+            w = p / (r * c)
+            fields = solver.csolver
+            momentum = np.asarray(fields.rv if len(shape) == 2 else fields.rw)
+            np.asarray(fields.r)[...] += p / c**2
+            momentum[...] = np.asarray(fields.r) * w
+            np.asarray(fields.re)[...] = (solver.atmosphere.static + p) / (tp.gamma - 1) + np.asarray(fields.r) * w**2 / 2
+            solver.run()
+
+            # Modes of the exact solution: omega^2 = (c k)^2 + (gamma g / 2 c)^2
+            k = 2 * np.pi * np.fft.fftfreq(4 * len(z), 100)
+            omega = np.sqrt((c * k)**2 + (tp.gamma * 9.81 / (2 * c))**2)
+            acceleration = -(p * -2 * (z - 8000) / 700**2 + p / c**2 * 9.81) / r
+            f, df = (np.fft.fft(v * np.sqrt(r), 4 * len(z)) for v in (w, acceleration))
+            t = solver.cfg.sol.nt * solver.cfg.dt
+            expected = np.fft.ifft(f * np.cos(omega * t) + df * np.sin(omega * t) / omega).real[:len(z)]
+            result = (momentum / np.asarray(fields.r))[(5, ) * (len(shape) - 1)] * np.sqrt(r)
+            with self.subTest(shape=shape):
+                self.assertGreater(z[expected.argmax()], 28000)
+                above = np.s_[180:-20]      # Not reached by what is reflected by the ground
+                self.assertLess(abs(result - expected)[above].max(), 2e-3 * expected.max())
+
+    def test_sensor_amplitude(self):
+        """Shock capture depends on the shape of the wave: the solution of a weak wave is proportional to its amplitude."""
+        out = []
+        for amplitude in (1e-3, 1e-1):
+            source = f'on=True\ntype=pulse\norigin=(30, 20)\nS0={amplitude}\nBx=1500.\nBy=1500.\nBz=1500.\n'
+            out.append(self.pressure(self.fdtd(sources=source, nt=60)) / amplitude)
+        self.assertLess(abs(out[1] - out[0]).max(), 1e-3 * abs(out[0]).max())
+
+    def test_explosion(self):
+        """Pressure at the center of an explosion on the ground, against the solution of the linear wave equation in 2d."""
+        b, w, h, strength = 600., 2 * np.pi * 0.1, 200., 0.1
+        source = (f'on=True\ntype=gaussian\norigin=(60, 0)\nS0={strength * 0.4 * 4 / (3 * w)}\nBx={b}\nBy={b}\n'
+                  'evolution=(("explosion", 0.1), )\n')
+        out = []
+        for option in ('True', 'False'):
+            fdtd = self.fdtd((121, 61), steps=(h, h), bc='AAWA', atmosphere=f'celerity=((0., 340.), )\nmass source={option}\n', sources=source,
+                             probes='locations=((60, 0), )\n', nt=22, solver='viscous fluxes=False\n')
+            out.append(np.asarray(fdtd.probes[0]).max())
+
+        # Hankel transform of the source, and response of each wavenumber
+        t = np.linspace(0, 6, 600)
+        k = np.linspace(1e-9, 14 / b, 1500)[:, None]
+        rate = np.sin(w * t) * (1 - np.cos(2 * w * t)) * t[1]
+        response = np.cos(340 * k * t) * np.cumsum(rate * np.cos(340 * k * t), axis=1) + np.sin(340 * k * t) * np.cumsum(rate * np.sin(340 * k * t), axis=1)
+        gaussian = np.pi * b**2 / np.log(2) * np.exp(-(k * b)**2 / (4 * np.log(2)))
+        expected = (0.4 * strength * response * gaussian * k / (2 * np.pi)).sum(axis=0).max() * k[1, 0]
+        np.testing.assert_allclose(out, expected, rtol=0.02)
+
+    def test_window(self):
+        """A domain that follows the wave must give the solution of a fixed and wider domain."""
+        source = 'on=True\ntype=gaussian\norigin=(40, 0)\nS0=100.\nBx=1500.\nBy=1500.\nBz=1500.\nevolution=(("explosion", 0.1), )\n'
+        probes = 'on=True\nlocations=((90, 0), (110, 10))\n'
+        text = self.PROFILES + self.WIND.replace('0., 0.', '0., 5.')
+        wide = self.fdtd((260, 60), bc='AAWA', atmosphere=text, sources=source, probes=probes, nt=320)
+        moving = self.fdtd((120, 60), bc='AAWA', atmosphere=text + 'window velocity=330.\nwindow start=30.\n', sources=source, probes=probes, nt=320)
+        shift = moving.atmosphere.shift
+        self.assertGreater(shift, 40)
+        a, b = self.pressure(wide)[shift:shift + 120], self.pressure(moving)
+        self.assertLess(abs(a - b)[72:-20, :40].max(), 1e-3 * abs(a).max())
+
+    def test_resume(self):
+        """A simulation in two parts must be the same as in one part."""
+        source = 'on=True\ntype=gaussian\norigin=(30, 0)\nS0=100.\nBx=1500.\nBy=1500.\nBz=1500.\nevolution=(("explosion", 0.2), )\n'
+        text = self.PROFILES + 'window velocity=330.\nwindow start=10.\n'
+        args = dict(shape=(100, 60), bc='AAWA', atmosphere=text, sources=source)
+        whole = self.fdtd(nt=120, ns=60, **args)
+        directory = tempfile.mkdtemp(dir=_HOME.name)
+        self.fdtd(nt=60, ns=60, directory=directory, solver='resume=True\n', **args)
+        second = self.fdtd(nt=120, ns=60, directory=directory, solver='resume=True\n', **args)
+        self.assertEqual(second.atmosphere.shift, whole.atmosphere.shift)
+        np.testing.assert_allclose(self.pressure(second), self.pressure(whole), atol=1e-7)
+
+    def test_saved(self):
+        """Files contain the acoustic pressure, and what is needed to normalise it."""
+        source = 'on=True\ntype=pulse\norigin=(30, 20)\nS0=10.\nBx=1500.\nBy=1500.\nBz=1500.\n'
+        fdtd = self.fdtd(sources=source, nt=40, probes='on=True\nlocations=((30, 0), )\n')
+        with Hdf5Wrapper(fdtd.cfg.files.data_path) as data:
+            np.testing.assert_allclose(data.get(view='p', iteration=40).T, self.pressure(fdtd), atol=1e-7)
+            np.testing.assert_allclose(data.get(view='phi', iteration=40).T, self.pressure(fdtd) / np.sqrt(fdtd.atmosphere.base['r']), atol=1e-6)
+
+    def test_configuration(self):
+        fdtd = self.fdtd(atmosphere=self.PROFILES + self.WIND, run=False)
+        cfg = fdtd.cfg
+        file = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name)) / 'copy.conf'
+        cfg.write(file)
+        self.assertEqual(CfgSetup(file).atmosphere, cfg.atmosphere)
+        for wrong in ('celerity=((0., 340.), (0., 300.))\n', 'celerity="missing.dat"\n', 'window velocity=300.\n', 'gravity=9.81\nshock strength=2.\n'):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                self.fdtd(atmosphere=wrong, run=False)
 
 
 class TestObstacleDefaults(unittest.TestCase):

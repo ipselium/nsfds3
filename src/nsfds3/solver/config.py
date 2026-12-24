@@ -52,6 +52,7 @@ from nsfds3.solver import sources
 from nsfds3.solver.averages import Averages
 from nsfds3.solver.flow import SIDES, Flow
 from nsfds3.solver.jet import Jet
+from nsfds3.solver.atmosphere import Atmosphere
 from nsfds3.solver.impedance import Impedance
 from nsfds3.materials import Air, Water
 from nsfds3.cpgrid import Obstacle, utils as cputils
@@ -265,7 +266,7 @@ class Geometry:
     def __init__(self, shape, steps=None, origin=None, bc=None, flat=None,
                  path=None, file=None, name=None, kwargs=None, curvname=None,
                  bz_n=20, bz_stretch_factor=2, bz_stretch_order=3, bz_filter_order=3.,
-                 stencil=11, force=False, free=True, obstacles=None):
+                 stencil=11, force=False, free=True, obstacles=None, stretch=None):
 
         self.stencil = stencil
         self.free = free
@@ -277,6 +278,9 @@ class Geometry:
         self._parse_geo(shape, steps, origin, bc, bz_n)
 
         self._flat = flat
+        self.stretch = cputils.parse_stretch(stretch, self._shape)
+        if self.stretch and (flat or curvname):
+            raise ValueError('stretch: not available with `flat` or `curvname`')
         self._check_flat()
 
         self.path = pathlib.Path(path) if path else pathlib.Path()
@@ -455,6 +459,8 @@ class Geometry:
                   'bz_filter_order': self.bz_filter_order,
                   'stencil': self.stencil,
                   'free': self.free}
+        if self.stretch:
+            kwargs['stretch'] = self.stretch
         if self.curvfunc:
             kwargs['curvfunc'] = self.curvfunc
         return args, kwargs
@@ -551,7 +557,7 @@ class Geometry:
 
         attrs = ['shape', 'steps', 'origin', 'bc', 'obstacles',
                  'bz_n', "bz_stretch_factor", "bz_stretch_order", 'bz_filter_order',
-                 "stencil", "curvfunc"]
+                 "stencil", "curvfunc", "stretch"]
 
         return misc.are_equals(self, other, attrs)
 
@@ -735,6 +741,7 @@ class CfgSetup:
         origin                      -> self.geo.origin = None
         steps                       -> self.geo.steps = (1., 1., 1.)
         flat                        -> self.geo.flat = None
+        stretch                     -> self.geo.stretch = None
         bz grid points              -> self.geo.bz_n = 20
         bz filter order             -> self.geo.bz_filter_order = 3
         bz stretch order            -> self.geo.bz_stretch_order = 3
@@ -771,6 +778,16 @@ class CfgSetup:
         pressure                    -> self.jet.pressure = 1
         excitation                  -> self.jet.excitation = 0.02
         plane                       -> self.jet.plane = False
+
+        [atmosphere]
+        gravity                     -> self.atmosphere.gravity = 0
+        celerity                    -> self.atmosphere.celerity = None
+        wind                        -> self.atmosphere.wind = None
+        crosswind                   -> self.atmosphere.crosswind = None
+        mass source                 -> self.atmosphere.mass_source = True
+        shock strength              -> self.atmosphere.shock_strength = 0.25
+        window velocity             -> self.atmosphere.window_velocity = 0
+        window start                -> self.atmosphere.window_start = 0
 
         [probes]
         variables                   -> self.prb.vars = ()
@@ -811,7 +828,7 @@ class CfgSetup:
 
     _NONE = ('', 'no', 'No', 'none', 'None', None, 'False', 'false', False)
     _SECTIONS = ('general', 'files', 'thermophysic', 'geometry',
-                 'sources', 'flow', 'jet', 'impedance', 'probes', 'averages', 'solver', 'graphics')
+                 'sources', 'flow', 'jet', 'atmosphere', 'impedance', 'probes', 'averages', 'solver', 'graphics')
 
     def __init__(self, cfgfile=None, last=False, verbose=False):
 
@@ -910,6 +927,7 @@ class CfgSetup:
         cfg.set('geometry', 'origin', str(self.geo._origin))
         cfg.set('geometry', 'steps', str(self.geo._steps))
         cfg.set('geometry', 'flat', str(self.geo.flat))
+        cfg.set('geometry', 'stretch', str(self.geo.stretch))
         cfg.set('geometry', 'bz grid points', str(self.geo.bz_n))
         cfg.set('geometry', 'bz filter order', str(self.geo.bz_filter_order))
         cfg.set('geometry', 'bz stretch order', str(self.geo.bz_stretch_order))
@@ -926,7 +944,7 @@ class CfgSetup:
         cfg.set('sources', 'kz', str(self.src.kz))
         cfg.set('sources', 'k', str(self.src.k))
         cfg.set('sources', 'R', str(self.src.Rx))
-        evolution = tuple(e.__name__ if callable(e) else e for e in self.src.evolution)
+        evolution = tuple(getattr(e, 'description', e.__name__) if callable(e) else e for e in self.src.evolution)
         cfg.set('sources', 'evolution', str(evolution))
 
         cfg.set('flow', 'velocity', str(self.flow.velocity))
@@ -938,6 +956,9 @@ class CfgSetup:
 
         for name in Jet.ATTRS:
             cfg.set('jet', name, str(getattr(self.jet, name)))
+
+        for name in Atmosphere.ATTRS:
+            cfg.set('atmosphere', name.replace('_', ' '), str(getattr(self.atmosphere, name)))
 
         for side in SIDES:
             cfg.set('impedance', side, str(self.impedance.sides.get(side)))
@@ -1100,7 +1121,8 @@ class CfgSetup:
                             stencil=self.stencil,
                             force=CFG_GEO.getboolean('force', False),
                             free=CFG_GEO.getboolean('free', True),
-                            obstacles=CFG_GEO.getlit('obstacles', None))
+                            obstacles=CFG_GEO.getlit('obstacles', None),
+                            stretch=CFG_GEO.getlit('stretch', None))
 
         CFG_SOL = self._cfg['solver']
         les = CFG_SOL.getboolean('les', False)
@@ -1132,6 +1154,8 @@ class CfgSetup:
         for e in _cfg:
             if isinstance(e, (int, float)):
                 evolution += (float(e), )
+            elif isinstance(e, tuple) and len(e) == 2 and e[0] == 'explosion':
+                evolution += (sources.Explosion(e[1]), )
             elif isinstance(e, str):
                 evolution += (cputils.get_func(self.path / file, e), )
 
@@ -1179,13 +1203,6 @@ class CfgSetup:
                                    geo=self.geo,
                                    vsc=self.sol.vsc)
 
-        CFG_PRB = self._cfg['probes']
-        self.prb = Probes(vars=CFG_PRB.getlit('variables', ()),
-                          locs=CFG_PRB.getlit('locations', ()),
-                          shape=self.geo._shape,
-                          flat=self.geo.flat,
-                          )
-
         CFG_THP = self._cfg['thermophysic']
         medium = CFG_THP.get('medium', 'air').lower()
         if medium not in ('air', 'water'):
@@ -1212,12 +1229,42 @@ class CfgSetup:
         if self.jet and (medium == 'water' or self.relaxation):
             raise ValueError('jet: only available in air, without `relaxation`')
 
+        CFG_ATM = self._cfg['atmosphere']
+        self.atmosphere = Atmosphere(gravity=CFG_ATM.getfloat('gravity', 0.),
+                                     celerity=CFG_ATM.getlit('celerity', None),
+                                     wind=CFG_ATM.getlit('wind', None),
+                                     crosswind=CFG_ATM.getlit('crosswind', None),
+                                     mass_source=CFG_ATM.getboolean('mass source', True),
+                                     shock_strength=CFG_ATM.getfloat('shock strength', 0.25),
+                                     window_velocity=CFG_ATM.getfloat('window velocity', 0.),
+                                     window_start=CFG_ATM.getfloat('window start', 0.),
+                                     path=self.path,
+                                     geo=self.geo)
+        if self.atmosphere:
+            for name, used in (('medium = water', medium == 'water'), ('norm', self.tp.norm), ('relaxation', self.relaxation), ('[flow]', self.flow),
+                               ('[jet]', self.jet), ('[impedance]', self.impedance), ('wall losses', self.sol.losses), ('isothermal walls', self.sol.iso)):
+                if used:
+                    raise ValueError(f'atmosphere: not available with {name}')
+            if self.atmosphere.window_velocity and {'left', 'right'} & set(self.geo.stretch or {}):
+                raise ValueError('atmosphere: the grid must be regular along x to follow the wave')
+
+        CFG_PRB = self._cfg['probes']
+        # Probes do not move with the domain: they can be beyond its initial position
+        travel = self.atmosphere.shift(self.geo.steps[0], self.sol.nt, self.dt)
+        self.prb = Probes(vars=CFG_PRB.getlit('variables', ()),
+                          locs=CFG_PRB.getlit('locations', ()),
+                          shape=(self.geo._shape[0] + travel, *self.geo._shape[1:]),
+                          flat=self.geo.flat,
+                          )
+
         CFG_AVG = self._cfg['averages']
         self.avg = Averages(frequency=CFG_AVG.getfloat('frequency', 0.),
                             periods=CFG_AVG.getint('periods', 1),
                             start=CFG_AVG.getint('start', 0))
         if self.avg:
             self.avg.check(self.seconds, self.sol.nt)
+            if self.atmosphere.window_velocity:
+                raise ValueError('averages: not available if the domain moves')
 
         if self.impedance:
             self.impedance.check(self.tp, self.dt, self.sol.cfl, self.frequencies[1])
@@ -1265,7 +1312,9 @@ class CfgSetup:
         """Report whether flows are the same. Results of nsfds3 1.2.1 and before have no flow."""
         flow = getattr(other, 'flow', None)
         jet = getattr(other, 'jet', None)
-        return (not self.flow if flow is None else self.flow == flow) and (not self.jet if jet is None else self.jet == jet)
+        atmosphere = getattr(other, 'atmosphere', None)
+        return ((not self.flow if flow is None else self.flow == flow) and (not self.jet if jet is None else self.jet == jet) and
+                (not self.atmosphere if atmosphere is None else self.atmosphere == atmosphere))
 
     def __eq__(self, other):
         if not isinstance(other, CfgSetup):
@@ -1299,6 +1348,7 @@ class CfgSetup:
         s += str(self.src)
         s += str(self.flow) if self.flow else ''
         s += str(self.jet) if self.jet else ''
+        s += str(self.atmosphere) if self.atmosphere else ''
         s += str(self.impedance) if self.impedance else ''
         s += str(self.prb)
         s += str(self.avg) if self.avg else ''

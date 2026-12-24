@@ -45,7 +45,7 @@ from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 from rich.progress import track
 from rich import print
-from nsfds3.utils.data import Hdf5Wrapper, FieldWrapper, parse_decimate
+from nsfds3.utils.data import Hdf5Wrapper, FieldWrapper, parse_decimate, probe_positions
 from nsfds3.graphics.utils import MidPointNorm, cmap_jet, cmap_mask, dict_update, fig_scale
 from libfds.cfdtd import cFdtd2d, cFdtd3d
 
@@ -539,6 +539,11 @@ class MPLViewer(MeshViewer):
         else:
             return self._fields2d(var, norm, decimate=decimate, **kwargs)
 
+    def _visible_probes(self):
+        """Probes that can be drawn: they do not move with a domain that follows the wave."""
+        moving = getattr(getattr(self.cfg, 'atmosphere', None), 'window_velocity', 0)
+        return [] if moving else list(self.cfg.prb)
+
     def _fields2d(self, var, norm, decimate=None, **kwargs):
         """Show 2d results."""
 
@@ -561,7 +566,7 @@ class MPLViewer(MeshViewer):
             ax.plot(*nans, 'r.')
 
         if self.cfg.prb and kwargs.get('probes'):
-            prbs = [(self.x[ix, iy], self.y[ix, iy]) for ix, iy in self.cfg.prb]
+            prbs = [(self.x[ix, iy], self.y[ix, iy]) for ix, iy in self._visible_probes()]
             for prb in prbs:
                 ax.plot(*prb, 'ro')
 
@@ -585,8 +590,8 @@ class MPLViewer(MeshViewer):
 
         # Probes
         if self.cfg.prb and kwargs.get('probes'):
-            prbs = [(self.x[ix, iy, iz], self.y[ix, iy, iz], self.z[ix, iy, iz]) for ix, iy, iz in self.cfg.prb]
-            for c_prb, prb in zip(self.cfg.prb, prbs):
+            prbs = [(self.x[ix, iy, iz], self.y[ix, iy, iz], self.z[ix, iy, iz]) for ix, iy, iz in self._visible_probes()]
+            for c_prb, prb in zip(self._visible_probes(), prbs):
                 color = 'r' if self.i_xy == c_prb[2] else 'grey'
                 ax_xy.plot(*(c for c in prb[:2]), marker='o', color=color)
 
@@ -602,6 +607,7 @@ class MPLViewer(MeshViewer):
 
         title = self.cfg.files.name.stem
         views = {'p': r'$p_a$ [Pa]',
+                 'phi': r'$p_a / \sqrt{\rho}$ [Pa.kg$^{-1/2}$.m$^{3/2}$]',
                  'e': r'$e$ [kg.m$^2$.s$^{-2}$]',
                  'rho': r'$\rho$ [kg.m$^3$]',
                  'vx': r'$v_x$ [m/s]',
@@ -658,6 +664,8 @@ class MPLViewer(MeshViewer):
 
             for i, var in track(data, description='Making movie...', disable=self.cfg.quiet):
                 axes = fig.get_axes()
+                offset = self.data.offset(i)
+                moved = f', x + {offset:.4g} m' if offset else ''
                 if self.msh.ndim == 3:
                     if isinstance(im[0], PcolorImage):    # Pcolorimage object if non-rectangle mesh elements
                         im[0].set_data(self.x[::dx, ::dy, :], self.y[::dx, ::dy, :], var[::dx, ::dy, :][:-1, :-1, self.i_xy])
@@ -667,10 +675,10 @@ class MPLViewer(MeshViewer):
                         im[0].set_array(var[::dx, ::dy, :][:-1, :-1, self.i_xy])
                         im[1].set_array(var[::dx, :, ::dz][:-1, self.i_xz, :-1])
                         im[2].set_array(var[:, ::dy, ::dz][self.i_zy, :-1, :-1])
-                    axes[1].set_title(metadata['var'] + f' (n={i})')
+                    axes[1].set_title(metadata['var'] + f' (n={i})' + moved)
                 else:
                     im.set_array(var.T[::dx, ::dy][:-1, :-1])
-                    axes[0].set_title(metadata['var'] + f' (n={i})')
+                    axes[0].set_title(metadata['var'] + f' (n={i})' + moved)
 
                 # grab_frame() takes 90% of the time to make the animation.
                 # the self.fig.canvas.draw() in writer.grab_frame() is responsible of this !
@@ -696,8 +704,8 @@ class MPLViewer(MeshViewer):
 
         _, ax = _plt.subplots(figsize=figsize)
         for i, c in enumerate(locs):
-            position = ', '.join(f'{ax_[tuple(c)]:.4g}' for ax_ in self.axis)
-            ax.plot(t, p[i, :] - self.cfg.tp.p0, label=f'@({position})')
+            position = ', '.join(f'{x:.4g}' for x in probe_positions(self.cfg, self.msh, [c])[0])
+            ax.plot(t, p[i, :] - self.data.p0, label=f'@({position})')
         ax.set_xlim(t.min(), t.max())
         ax.set_xlabel('Time [s]')
         ax.set_ylabel('Pressure [Pa]')
@@ -731,7 +739,7 @@ class MPLViewer(MeshViewer):
 
         for i, c in enumerate(probes):
 
-            freqs, times, Sx = _signal.spectrogram(p[i, :] - self.cfg.tp.p0,
+            freqs, times, Sx = _signal.spectrogram(p[i, :] - self.data.p0,
                                                    nperseg=M,
                                                    fs=1 / self.cfg.dt,
                                                    scaling='spectrum')

@@ -46,6 +46,7 @@ This file can contain the following entries.
    bz filter order = 3               # Order of the filtering in the BZ
    bz stretch order = 3              # Order of the grid stretching in the BZ
    bz stretch factor = 2             # Factor of the grid stretching in the BZ
+   stretch = None|{'top': (100, 0.02)}  # Steps that grow by 2 % from this index to this side (cartesian grids)
 
    [probes]
    variables = ()                    # Not used yet: probes record the pressure
@@ -60,7 +61,7 @@ This file can contain the following entries.
    on = (True, )                     # Whether or not to setup each source
    origin = ((50, 40), )             # Origins of the sources (tuple of tuples)
    S0 = (1e4, )                      # Amplitudes of the sources
-   Bx = (5, )                        # Widths [m] of the sources following x (also By and Bz)
+   Bx = (5, )                        # Widths [m] of the sources following x (also By and Bz: 0.1 m if they are not given)
    kx = (2, )                        # Orders of the sources following x (also ky, kz, and k)
    R = (0, )                         # Radius [m] of the sources (annular sources)
    evolution = ()                    # Time evolution of the sources (initial pulses if not provided)
@@ -81,6 +82,16 @@ This file can contain the following entries.
    temperature = None                # Temperature (degree Celsius). t0 by default
    pressure = 1                      # Static pressure, divided by p0
    excitation = 0.02                 # Strength of the vortices added to the shear layers
+
+   [atmosphere]
+   gravity = 0                       # Acceleration of gravity (m/s2)
+   celerity = None|'file.dat'|((0, 340), (10000, 300))  # Speed of sound (m/s) for each altitude (m)
+   wind = None|'file.dat'|((0, 0), (10000, 20))  # Wind along x (m/s) for each altitude (m)
+   crosswind = None|'file.dat'|((0, 0), (10000, 5))  # Wind along y, only in 3d
+   mass source = True|False          # Sources with a time evolution bring mass and energy (True), or only heat (False)
+   shock strength = 0.25             # Largest strength of the shock capture
+   window velocity = 0               # Velocity of the domain, that follows the wave along x (m/s)
+   window start = 0                  # Time from which the domain moves (s)
 
    [impedance]
    left = None|{'resistance': 400.}  # Material of the left side (also right, front, back, bottom, top)
@@ -210,6 +221,45 @@ file, these values are used. The dissipation by the viscosity and by the filter,
     part = budget['filter'] / (budget['viscosity'] + budget['filter'] + budget['capture'])
 
 See :doc:`physical_models`.
+
+About *[atmosphere]* section
+============================
+
+Propagation over long distances in a stratified and moving atmosphere, at rest or not, up to the thermosphere. The altitude is the last axis of the grid (:math:`y` in 2d,
+:math:`z` in 3d), and the ground is at the altitude 0::
+
+   [geometry]
+   shape = (476, 80, 283)
+   steps = (600., 600., 600.)
+   origin = (80, 0, 0)
+   bc = AAWAWA
+   stretch = {'back': (5, 0.024), 'top': (208, 0.02)}
+
+   [atmosphere]
+   gravity = 9.81
+   celerity = 'celerity.dat'
+   wind = 'wind.dat'
+   window velocity = 340.
+   window start = 560.
+
+- `celerity`, `wind` and `crosswind` are given for some altitudes: a cubic spline goes through them, and they are constant beyond. They are written in the configuration file, or in a
+  text file with one line for each altitude. A third column can give the second derivative of the spline.
+- The density and the pressure come from the hydrostatic balance. The pressure at the ground is that of `rho0` and `t0`: `rho0 * R * t0` (in Kelvin).
+- The upper side must be an absorbing zone (`A`). Gravity goes from `g` to `-g` in this zone, and the waves no longer grow with the altitude.
+- The ground is a wall `W`. The fluid slips along it: the boundary layers, much thinner than the grid, are not described.
+- A side wall is a plane of symmetry: without crosswind, half of the domain is enough in 3d (`W` on the `front` side above).
+- With `window velocity`, the domain moves along x, by blocks of 8 points. The sources must have stopped before `window start`. The locations of the probes are given in the initial
+  grid, and can be beyond it. They record 0 while they are out of the domain.
+- `cfl` is defined with the celerity at `t0`. The waves are faster in the thermosphere, and its viscosity is very large: `cfl = 0.35` is fine up to 140 km. A warning is given otherwise.
+- The files contain the acoustic pressure, and its static part (`static_p`, `static_r`, `static_c`, `static_wind`, `static_z`). The view `phi` is the pressure divided by the square root of
+  the density. It compensates for the growth of the waves with the altitude::
+
+   nsfds3 make movie phi -c atmosphere.conf
+
+- It is available in air, on cartesian grids without obstacles: there is no topography. It can't be used with `norm`, `relaxation`, `[flow]`, `[jet]`, `[impedance]`, nor `wall losses`.
+  It requires a version of **libfds** more recent than 1.2.1.
+
+The equations are given in :doc:`physical_models`, and there is an example in :doc:`acoustics_examples`.
 
 About *[flow]* section
 ======================
@@ -563,6 +613,8 @@ In this example, two `sources` are specified for a 2d configuration:
 	* the second one is located at `(120, 80)` with an amplitude of `2e4` Pa, a width of `4` m, and a time evolution specified by the `sine` function that must be defined in the file given by `file` (section *[geometry]*).
 
 If `evolution` is not provided, sources are initial pressure pulses.
+
+`evolution = (('explosion', 0.2), )` is an explosion: :math:`\sin(\omega t) (1 - \cos(2 \omega t))` during half a period, here at `0.2` Hz. The wave is an N wave far from the source.
 
 With `evolution`, `S0` is the pressure that the source introduces at its center between `t = 0` and the first maximum
 of the evolution, if nothing propagates in the meantime. The amplitude of the radiated wave is thus different from `S0`:

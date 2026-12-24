@@ -61,7 +61,7 @@ def parse_args():
     view.add_argument('-r', '--ref', type=int,
                       help='Reference frame for colormap')
     view.add_argument('view', nargs='*', default='p',
-                      choices=['p', 'rho', 'vx', 'vy', 'vz', 'wx', 'wy', 'wz', 'e'],
+                      choices=['p', 'rho', 'vx', 'vy', 'vz', 'wx', 'wy', 'wz', 'e', 'phi'],
                       help='Variable to plot')
 
     data = argparse.ArgumentParser(add_help=False)
