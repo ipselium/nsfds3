@@ -249,7 +249,7 @@ the plate, and the vortices go down behind its trailing edge.
   The small scales are damped by the numerical scheme more than by the viscosity.
 - The boundary layers of the nozzle accelerate the jet, to Mach 0.98 at the exit. The pressure is up to 10 % above that of the fluid at rest in the nozzle, and
   equal to it at the exit, within 2 %.
-- The simulation takes about two hours with 16 threads, and 8 GB on the disk. Reduce `nt` for a first try.
+- The simulation takes about two hours with 16 threads, and 6 GB on the disk. Reduce `nt` for a first try.
 
 Configuration: :download:`wall.conf <examples/jets/wall.conf>`. Pressure, then vorticity:
 
@@ -260,3 +260,25 @@ Configuration: :download:`wall.conf <examples/jets/wall.conf>`. Pressure, then v
 .. raw:: html
 
    <video src="_static/jet_wall_wz.mp4" width="100%" controls loop muted></video>
+
+Jet along a plate in 3d
+-----------------------
+
+The same case in 3d, with `plane = True` and a periodic domain along :math:`z`. The grid is twice as coarse. The vortices are first two-dimensional, then they
+break into small structures above the plate and behind it, while those of the 2d simulation remain large.
+
+- Only 12 points describe the half height of the jet: the shock capture does 93 % of the dissipation, the selective filter 4 %, and the viscosity 3 %. This example
+  shows the flow, and is not a validation of the large eddy simulation. A finer grid is needed to study the turbulence.
+- The boundary layers are thicker than in 2d on this grid: the jet reaches Mach 1 at the exit of the nozzle.
+- The simulation takes about six hours with 16 threads, and 69 GB on the disk. With `shape = (664, 330, 12)`, and obstacles of 12 points along :math:`z`, the domain
+  is narrower, and the file four times smaller.
+
+Configuration: :download:`wall_3d.conf <examples/jets/wall_3d.conf>`. Pressure, then vorticity along :math:`z`, in three planes that cross in the middle of the domain:
+
+.. raw:: html
+
+   <video src="_static/jet_wall_3d_p.mp4" width="100%" controls loop muted></video>
+
+.. raw:: html
+
+   <video src="_static/jet_wall_3d_wz.mp4" width="100%" controls loop muted></video>
