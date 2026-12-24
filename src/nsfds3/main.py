@@ -63,6 +63,8 @@ def parse_args():
                       help='Number of time iterations')
     view.add_argument('-r', '--ref', type=int,
                       help='Reference frame for colormap')
+    view.add_argument('-s', '--slices', type=int, nargs=3, metavar=('IX', 'IY', 'IZ'),
+                      help='Planes to show in 3d (indices of the grid, middle of the domain by default)')
     view.add_argument('view', nargs='*', default='p',
                       choices=['p', 'rho', 'vx', 'vy', 'vz', 'wx', 'wy', 'wz', 'e', 'phi'],
                       help='Variable to plot')
@@ -145,7 +147,7 @@ def show(args, cfg, msh):
 
     elif args.show_command == 'frame':
         plt = MPLViewer(cfg)
-        plt.show(view=args.view, iteration=cfg.sol.nt,
+        plt.show(view=args.view, iteration=cfg.sol.nt, slices=args.slices,
                    buffer=cfg.gra.bz, probes=cfg.gra.prb)
 
     elif args.show_command == 'probes':
@@ -166,7 +168,7 @@ def make(args, cfg, msh):
     if args.make_command == 'movie':
 
         plt = MPLViewer(cfg)
-        plt.movie(view=args.view, nt=cfg.sol.nt, ref=args.ref,
+        plt.movie(view=args.view, nt=cfg.sol.nt, ref=args.ref, slices=args.slices,
                   buffer=cfg.gra.bz, probes=cfg.gra.prb,
                   fps=cfg.gra.fps)
 

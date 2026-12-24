@@ -2592,6 +2592,21 @@ class Graphics(unittest.TestCase):
                     viewer.movie(view=view, dpi=40)
                     self.assertGreater((cfg.files.directory / f'test_{view}.mkv').stat().st_size, 1000)
 
+    def test_slices_from_the_command_line(self):
+        from nsfds3 import main
+        cfg, msh = self.cases[1]
+        for command, method in (('show', 'show'), ('make', 'movie')):
+            for given, expected in ((['-s', '5', '0', '3'], [5, 0, 3]), ([], None)):
+                with self.subTest(command=command, given=given), \
+                        mock.patch('sys.argv', ['nsfds3', command, 'frame' if command == 'show' else 'movie', 'p', *given]):
+                    args = main.parse_args()
+                    with mock.patch.object(MPLViewer, method) as plot:
+                        getattr(main, command)(args, cfg, msh)
+                    self.assertEqual(plot.call_args.kwargs['slices'], expected)
+        with MPLViewer(cfg) as viewer:
+            viewer.show(view='p', iteration=20, slices=[5, 0, 3])
+            self.assertEqual((viewer.i_zy, viewer.i_xz, viewer.i_xy), (5, 0, 3))
+
 
 
 class StratifiedAtmosphere(unittest.TestCase):

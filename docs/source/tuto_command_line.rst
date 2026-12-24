@@ -111,6 +111,11 @@ or directly from a target data file::
 
    nsfds3 make movie rho -d my_data_file.hdf5
 
+In 3d, the movie shows three planes that cross in the middle of the domain. `-s` gives the indices of other ones, and `-r` the iteration
+from which the scale of the colors is taken::
+
+   nsfds3 make movie phi -s 400 0 0 -r 1200 -c my_config_file.conf
+
 With `-d`, the configuration saved along with the data file (.cfg and .msh files) is
 used if it is available. This also applies to the `show` subcommand.
 
