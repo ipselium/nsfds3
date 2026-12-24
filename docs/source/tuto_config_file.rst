@@ -73,9 +73,19 @@ This file can contain the following entries.
    walls frequency = 0               # Frequency of the moving walls (Hz). Constant if 0
    initial = None|func_name          # Function that returns the initial velocities and pressure
 
+   [jet]
+   velocity = 0                      # Velocity of the jet on its axis (m/s). No jet if 0
+   radius = 0                        # Radius, or half of its height in 2d (m)
+   center = None|(50, )              # Indices of its axis along y (and z). Middle of the domain by default
+   thickness = None                  # Momentum thickness of the shear layers (m). A twentieth of the radius by default
+   temperature = None                # Temperature (degree Celsius). t0 by default
+   pressure = 1                      # Static pressure, divided by p0
+   excitation = 0.02                 # Strength of the vortices added to the shear layers
+
    [impedance]
    left = None|{'resistance': 400.}  # Material of the left side (also right, front, back, bottom, top)
    obstacles = None|{'resistivity': 1e4, 'thickness': 0.05}  # Material of the obstacles, or one material for each: [None, {...}]
+                                     # Or one for each face: {'left': {...}, 'back': {...}}
 
    [solver]
    resume = True|False               # Whether or not to resume a computation
@@ -91,6 +101,7 @@ This file can contain the following entries.
    wall losses = True|False          # Model of the boundary layers (False by default). Needs viscous fluxes = False
    vorticity = True|False            # Compute vorticity
    shock capture = True|False        # Shock capture procedure
+   les = True|False                  # Large eddy simulation, by the selective filter (False by default)
    selective filter = True|False     # Selective filter
    selective filter n-strength = 0.4 # Strength of the filter
    selective filter 0-strength = 0.1 # Strength on the nearest point from a wall
@@ -163,6 +174,41 @@ pressure), `mean_vx_it<n>`, `mean_r_it<n>`, `mean_ru_it<n>`... To read them:
 
 `vx` is the mean velocity at a given point (Euler). The velocity of the mass transport is `ru / r`. On curvilinear grids, these are the
 components along the physical axes.
+
+About *[jet]* section
+=====================
+
+A jet enters by the left side of the domain and leaves by the right one, which must both be absorbing zones (`bc = AAAA` for example)::
+
+   [jet]
+   velocity = 170.
+   radius = 5e-4
+
+   [solver]
+   les = True
+   cfl = 0.4
+
+- The momentum thickness of the shear layers must be at least half a step of the grid.
+- `pressure` different from 1 gives the shock cells of a jet that is not perfectly expanded. Keep `shock capture = True` for supersonic jets, and disable it for
+  subsonic ones: it would damp the vortices.
+- The jet crosses the whole domain from the first iteration. The first vortices must leave before the flow is studied.
+- It is available in air, on cartesian grids, without molecular relaxation. It requires a version of **libfds** more recent than 1.2.1.
+
+About *les*
+===========
+
+`les = True` changes the default values of `selective filter n-strength` (0.99 instead of 0.4) and `selective filter low-dissipation` (True). If they are written in the
+file, these values are used. The dissipation by the viscosity and by the filter, saved every `ns` iterations, tells whether the grid is fine enough:
+
+.. code-block:: python
+
+    from nsfds3.utils import Hdf5Wrapper
+
+    with Hdf5Wrapper('results.hdf5') as data:
+        budget = data.dissipation()
+    part = budget['filter'] / (budget['viscosity'] + budget['filter'] + budget['capture'])
+
+See :doc:`physical_models`.
 
 About *[flow]* section
 ======================
@@ -356,6 +402,7 @@ the grid step is 15 times larger than the boundary layers.
 - The model is linear: it doesn't describe acoustic streaming, which is created inside the boundary layers, nor their separation or turbulence.
 - Losses far from the walls, much smaller, are not taken into account.
 - Walls can be curved (curvilinear grids), if their radius is much larger than the thickness of the boundary layers.
+- Steps smaller than a few micrometers are refused: the grid can describe the boundary layers.
 
 About *[impedance]* section
 ===========================
@@ -383,10 +430,15 @@ Here is a room whose ceiling is covered by 5 cm of mineral wool, with an absorbi
    [solver]
    viscous fluxes = False
 
+The faces of an obstacle can have different materials. Those that are not given are rigid. Here, the first obstacle only absorbs on its left and on its top::
+
+   obstacles = [{'left': {'resistance': 800.}, 'back': {'resistivity': 10000., 'thickness': 0.05}}, None]
+
 - `viscous fluxes = False` is needed. With `wall losses = True`, boundary layers are only added along the rigid walls.
 - The reflection coefficient is that of the theory within 0.02, from 10 to 200 points per wavelength.
 - The reaction is local: sound does not propagate along the wall inside the material. The effect of a flow along the wall is not described.
-- An impedance much lower than that of the fluid needs a small time step: the configuration is refused, and the largest `cfl` is given.
+- An impedance much lower than that of the fluid needs a small time step: the configuration is refused, and the largest `cfl` is given. Usual foams (5 cm,
+  10000 Pa.s/m\ :sup:`2`) are accepted with `cfl = 0.5`, in 2D and in 3D. In 3D, thin or light layers need between 0.3 and 0.45.
 - On curvilinear grids, a material that is not porous needs a resistance of at least 10 % of the impedance of the fluid (41 Pa.s/m in air), otherwise the
   simulation may diverge: it is refused. The largest `cfl` depends on the distance between the walls and the first points.
 

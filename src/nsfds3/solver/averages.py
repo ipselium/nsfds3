@@ -40,8 +40,9 @@ class Averages:
         period = 1 / (self.frequency * dt)
         if period < 12:
             raise ValueError('averages: frequency is too high for this time step (at least 12 iterations per period are needed)')
-        if self.start + self.periods * period > nt:
-            raise ValueError(f'averages: {int(np.ceil(self.start + self.periods * period))} iterations are needed '
+        step, values = weights(period, self.periods)    # The last value can be a few iterations after the last period
+        if self.start + step * len(values) > nt:
+            raise ValueError(f'averages: {self.start + step * len(values)} iterations are needed '
                              f'to get the first average, and there are only {nt} of them')
 
 

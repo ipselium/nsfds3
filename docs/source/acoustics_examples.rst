@@ -2,7 +2,7 @@
 Acoustics examples
 ==================
 
-The directory `docs/source/examples/acoustics` contains simulations of sound propagation: oscillating faces and curvilinear grids. Each one has its
+The directory `docs/source/examples/acoustics` contains simulations of sound propagation: oscillating faces, curvilinear grids and obstacles. Each one has its
 configuration file. The Python functions they need are in :download:`nsfds3_faces.py <examples/acoustics/nsfds3_faces.py>` or
 :download:`nsfds3_curvilinear.py <examples/acoustics/nsfds3_curvilinear.py>`, which must be in the same directory. To run them::
 
@@ -116,6 +116,64 @@ Configuration: :download:`cylinder_scattering.conf <examples/acoustics/cylinder_
 
    <video src="_static/cylinder_scattering.mp4" width="100%" controls loop muted></video>
 
+Obstacles
+=========
+
+Letters
+-------
+
+A harmonic source in front of the name of the program. An obstacle is a rectangle, aligned with the grid: the letters are made of 27 of them. Those
+that touch each other share a row of points. Each letter is about 3 wavelengths wide, and they leave a shadow behind them. No sound gets into the `D`,
+which is closed. This is the picture of the home screen of the graphical interface.
+
+Configuration: :download:`letters.conf <examples/acoustics/letters.conf>`
+
+.. raw:: html
+
+   <video src="_static/letters.mp4" width="100%" controls loop muted></video>
+
+Losses and absorbing materials
+==============================
+
+The probes of these three examples give the attenuation, compared below to the theory. The models are described in :doc:`physical_models`.
+
+Lined duct
+----------
+
+A duct whose upper wall is covered with 5 cm of mineral wool, at 1000 Hz. The wave leans towards the material and vanishes: 27.0 dB/m between the
+probes, and 27.1 dB/m for the least attenuated mode of the theory.
+
+Configuration: :download:`lined_duct.conf <examples/acoustics/lined_duct.conf>`
+
+.. raw:: html
+
+   <video src="_static/lined_duct.mp4" width="100%" controls loop muted></video>
+
+Narrow spiral duct
+------------------
+
+The spiral duct above, 200 micrometers wide, with `wall losses`. The boundary layers are thinner than the steps of the grid, and
+are not computed. The attenuation is 1.15 dB/mm, and 1.11 dB/mm in Kirchhoff's theory of a straight duct.
+
+Configuration: :download:`narrow_spiral.conf <examples/acoustics/narrow_spiral.conf>`
+
+.. raw:: html
+
+   <video src="_static/narrow_spiral.mp4" width="100%" controls loop muted></video>
+
+Absorption by air
+-----------------
+
+A pulse in a scale model of a room, 20 cm long, with rigid walls. High frequencies vanish first, because of the molecular relaxation of oxygen and
+nitrogen. The decay of the pressure at the probes gives 0.44, 0.76, 1.04 and 1.25 dB/m in four frequency bands. ISO 9613-1, without the part of viscosity,
+gives 0.45, 0.77, 1.05 and 1.25 dB/m.
+
+Configuration: :download:`air_absorption.conf <examples/acoustics/air_absorption.conf>`
+
+.. raw:: html
+
+   <video src="_static/air_absorption.mp4" width="100%" controls loop muted></video>
+
 Acoustic streaming in an annular resonator
 ==========================================
 
@@ -123,7 +181,7 @@ A strong sound wave drives a slow mean flow near the walls. The ring is a period
 very small (2.2 mm) so that viscosity matters. Its half height is about 10 times the thickness of the viscous boundary layer.
 Two sources with a phase shift of 90 degrees make a progressive wave, and only one of them makes a standing wave.
 
-Configuration: :download:`ring.conf <examples/streaming/ring.conf>`. The sources and the mean velocity are described in
+Configuration: :download:`ring.conf <examples/streaming/ring.conf>`. Its section `[averages]` gives the mean velocity. The sources are described in
 :download:`streaming.py <examples/streaming/streaming.py>`, which also makes the movies::
 
    python streaming.py progressive
@@ -139,7 +197,7 @@ axis, it is -3.5 `U^2/c0`, where `U` is the amplitude of the acoustic velocity. 
    <video src="_static/streaming_progressive.mp4" width="100%" controls loop muted></video>
 
 With a standing wave, there are rolls without mean flow rate, close to those of Rayleigh, and smaller rolls in the boundary layers. The
-largest velocity on the axis is 0.088 `U^2/c0`, and the theory gives 0.083.
+largest velocity on the axis is 0.089 `U^2/c0`, and the theory gives 0.083.
 
 .. raw:: html
 

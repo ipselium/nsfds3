@@ -16,6 +16,10 @@ Next version (not released yet)
 - `wall losses` and `[impedance]` are available on curvilinear grids.
 - New section `[averages]`: time averages over a whole number of periods (acoustic streaming, mean flow, sound level), computed
   during the simulation. See :doc:`tuto_config_file`.
+- New section `[jet]`: subsonic and supersonic jets, in 2d and 3d. It requires a version of **libfds** more recent than 1.2.1. See :doc:`tuto_config_file`.
+- New option `les`: large eddy simulations by the selective filter, with the dissipation done by the viscosity and by the filter.
+- Eulerian fluxes are computed by bands that remain in the cache of the processor when it is faster: large grids mostly. Results are identical.
+- The search for the best number of threads is shorter on computers with many processors: only a few numbers are tried.
 - New options `relaxation` and `humidity`: molecular relaxation of oxygen and nitrogen (ISO 9613-1). See :doc:`tuto_config_file`.
 - New section `[flow]`: uniform flow, driving force, moving walls, and initial velocity can be described in the
   configuration file. See :doc:`tuto_config_file`.
@@ -24,8 +28,8 @@ Next version (not released yet)
 - The faces of an `Obstacle` created without `bc` are now walls (`W`), as documented. Nothing was imposed on them, and the simulation diverged.
 - The number of threads never exceeds `OMP_NUM_THREADS`, nor the number of processors given to the process (`taskset`, slurm...).
   These limits were ignored. It requires a version of **libfds** more recent than 1.2.1.
-- New examples, with their configuration files and movies: oscillating faces, curvilinear grids, and acoustic streaming. See
-  :doc:`acoustics_examples`.
+- New examples, with their configuration files and movies: oscillating faces, curvilinear grids, lined ducts, losses, acoustic streaming, and jets. See
+  :doc:`acoustics_examples` and :doc:`classical_flows`.
 - The path given to `file` in the configuration file can be written without quotes (`file = ../file.py`).
 
 Version 1.2.1

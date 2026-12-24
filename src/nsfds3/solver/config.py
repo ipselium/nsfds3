@@ -51,6 +51,7 @@ from nsfds3.utils import files, misc
 from nsfds3.solver import sources
 from nsfds3.solver.averages import Averages
 from nsfds3.solver.flow import SIDES, Flow
+from nsfds3.solver.jet import Jet
 from nsfds3.solver.impedance import Impedance
 from nsfds3.materials import Air, Water
 from nsfds3.cpgrid import Obstacle, utils as cputils
@@ -133,12 +134,15 @@ class Solver:
     def __init__(self, vsc=True, cpt=True, vrt=True, flt=True,
                  xnu_n=0.4, xnu_0=0.01, nt=50, ns=10, cfl=0.5,
                  save=True, save_p=True, nan_check=False, resume=False, timings=False, iso=False,
-                 flt_ld=False, losses=False):
+                 flt_ld=False, losses=False, les=False):
 
         self.vsc = vsc
         self.iso = iso
         self.losses = losses
         self.flt_ld = flt_ld
+        self.les = les
+        if les and not flt:
+            raise ValueError('les: this model is the selective filter, that must be enabled')
         self.cpt = cpt
         self.vrt = vrt
         self.flt = flt
@@ -247,6 +251,7 @@ class Solver:
         s += f"\n\t- Wall losses      : {self.losses}"
         s += f"\n\t- Selective filter : {self.flt} [nu_0={self.xnu_0}, nu_n={self.xnu_n}, low-dissipation={self.flt_ld}]"
         s += f"\n\t- Shock capture    : {self.cpt}"
+        s += f"\n\t- Large eddies     : {self.les}"
         s += f"\n\t- Vorticity        : {self.vrt}"
         return s
 
@@ -757,6 +762,15 @@ class CfgSetup:
         walls frequency             -> self.flow.walls_frequency = 0
         initial                     -> self.flow.initial = None
 
+        [jet]
+        velocity                    -> self.jet.velocity = 0
+        radius                      -> self.jet.radius = 0
+        center                      -> self.jet.center = None
+        thickness                   -> self.jet.thickness = None
+        temperature                 -> self.jet.temperature = None
+        pressure                    -> self.jet.pressure = 1
+        excitation                  -> self.jet.excitation = 0.02
+
         [probes]
         variables                   -> self.prb.vars = ()
         locations                   -> self.prb.locs = ()
@@ -770,6 +784,7 @@ class CfgSetup:
         wall losses                 -> self.sol.losses = False
         vorticity                   -> self.sol.vrt = True
         shock capture               -> self.sol.cpt = True
+        les                         -> self.sol.les = False
         selective filter            -> self.sol.flt = True
         selective filter n-strength -> self.sol.xnu_n = 0.4
         selective filter 0-strength -> self.sol.xnu_0 = 0.01
@@ -795,7 +810,7 @@ class CfgSetup:
 
     _NONE = ('', 'no', 'No', 'none', 'None', None, 'False', 'false', False)
     _SECTIONS = ('general', 'files', 'thermophysic', 'geometry',
-                 'sources', 'flow', 'impedance', 'probes', 'averages', 'solver', 'graphics')
+                 'sources', 'flow', 'jet', 'impedance', 'probes', 'averages', 'solver', 'graphics')
 
     def __init__(self, cfgfile=None, last=False, verbose=False):
 
@@ -920,6 +935,9 @@ class CfgSetup:
         cfg.set('flow', 'walls frequency', str(self.flow.walls_frequency))
         cfg.set('flow', 'initial', str(self.flow.initial))
 
+        for name in Jet.ATTRS:
+            cfg.set('jet', name, str(getattr(self.jet, name)))
+
         for side in SIDES:
             cfg.set('impedance', side, str(self.impedance.sides.get(side)))
         cfg.set('impedance', 'obstacles', str(self.impedance.obstacles if any(self.impedance.obstacles) else None))
@@ -944,6 +962,7 @@ class CfgSetup:
         cfg.set('solver', 'selective filter low-dissipation', str(self.sol.flt_ld))
         cfg.set('solver', 'vorticity', str(self.sol.vrt))
         cfg.set('solver', 'shock capture', str(self.sol.cpt))
+        cfg.set('solver', 'les', str(self.sol.les))
         cfg.set('solver', 'selective filter', str(self.sol.flt))
         cfg.set('solver', 'selective filter n-strength', str(self.sol.xnu_n))
         cfg.set('solver', 'selective filter 0-strength', str(self.sol.xnu_0))
@@ -1083,11 +1102,12 @@ class CfgSetup:
                             obstacles=CFG_GEO.getlit('obstacles', None))
 
         CFG_SOL = self._cfg['solver']
+        les = CFG_SOL.getboolean('les', False)
         self.sol = Solver(vsc=CFG_SOL.getboolean('viscous fluxes', True),
                           cpt=CFG_SOL.getboolean('shock capture', True),
                           vrt=CFG_SOL.getboolean('vorticity', True),
                           flt=CFG_SOL.getboolean('selective filter', True),
-                          xnu_n=CFG_SOL.getfloat('selective filter n-strength', 0.4),
+                          xnu_n=CFG_SOL.getfloat('selective filter n-strength', 0.99 if les else 0.4),
                           xnu_0=CFG_SOL.getfloat('selective filter 0-strength', 0.01),
                           nt=CFG_SOL.getint('nt', 50),
                           ns=CFG_SOL.getint('ns', 10),
@@ -1099,7 +1119,8 @@ class CfgSetup:
                           resume=CFG_SOL.getboolean('resume', False),
                           iso=CFG_SOL.getboolean('isothermal walls', False),
                           losses=CFG_SOL.getboolean('wall losses', False),
-                          flt_ld=CFG_SOL.getboolean('selective filter low-dissipation', False),
+                          flt_ld=CFG_SOL.getboolean('selective filter low-dissipation', les),
+                          les=les,
                           )
 
         CFG_SRC = self._cfg['sources']
@@ -1140,6 +1161,16 @@ class CfgSetup:
                          geo=self.geo,
                          vsc=self.sol.vsc)
 
+        CFG_JET = self._cfg['jet']
+        self.jet = Jet(velocity=CFG_JET.getfloat('velocity', 0.),
+                       radius=CFG_JET.getfloat('radius', 0.),
+                       center=CFG_JET.getlit('center', None),
+                       thickness=CFG_JET.getlit('thickness', None),
+                       temperature=CFG_JET.getlit('temperature', None),
+                       pressure=CFG_JET.getfloat('pressure', 1.),
+                       excitation=CFG_JET.getfloat('excitation', 0.02),
+                       geo=self.geo)
+
         CFG_IMP = self._cfg['impedance']
         self.impedance = Impedance(sides={side: CFG_IMP.getlit(side, None) for side in SIDES},
                                    obstacles=CFG_IMP.getlit('obstacles', None),
@@ -1176,6 +1207,8 @@ class CfgSetup:
             raise ValueError('relaxation: only available in air')
         if self.relaxation and self.flow.velocity:
             raise ValueError('relaxation: not available with a uniform flow')
+        if self.jet and (medium == 'water' or self.relaxation):
+            raise ValueError('jet: only available in air, without `relaxation`')
 
         CFG_AVG = self._cfg['averages']
         self.avg = Averages(frequency=CFG_AVG.getfloat('frequency', 0.),
@@ -1229,7 +1262,8 @@ class CfgSetup:
     def _same_flow(self, other):
         """Report whether flows are the same. Results of nsfds3 1.2.1 and before have no flow."""
         flow = getattr(other, 'flow', None)
-        return not self.flow if flow is None else self.flow == flow
+        jet = getattr(other, 'jet', None)
+        return (not self.flow if flow is None else self.flow == flow) and (not self.jet if jet is None else self.jet == jet)
 
     def __eq__(self, other):
         if not isinstance(other, CfgSetup):
@@ -1262,6 +1296,7 @@ class CfgSetup:
         s += str(self.geo)
         s += str(self.src)
         s += str(self.flow) if self.flow else ''
+        s += str(self.jet) if self.jet else ''
         s += str(self.impedance) if self.impedance else ''
         s += str(self.prb)
         s += str(self.avg) if self.avg else ''

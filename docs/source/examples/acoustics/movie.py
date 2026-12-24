@@ -54,8 +54,9 @@ def main(path, view='p', target=None, images=150):
     x, y = part(x), part(y)
     ratio = (y.max() - y.min()) / (x.max() - x.min())
     # H.264 needs an even number of pixels
-    height = round(50 * min(max(7 * ratio + .9, 3.4), 7.6)) / 50
-    fig, ax = plt.subplots(figsize=(8, height), layout='constrained')
+    width = 16 if ratio < .2 else 8
+    height = round(50 * min(max((width - 1) * ratio + .9, 3.4), 7.6)) / 50
+    fig, ax = plt.subplots(figsize=(width, height), layout='constrained')
     ax.set_aspect('equal')
     ax.set(xlabel='x [m]', ylabel='y [m]' if flat else 'z [m]')
     image = ax.pcolormesh(x, y, frames[0], cmap='RdBu_r', vmin=-limit, vmax=limit, shading='gouraud', rasterized=True)

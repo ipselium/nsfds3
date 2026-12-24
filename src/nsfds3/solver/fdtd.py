@@ -48,6 +48,8 @@ from nsfds3.utils import misc
 from nsfds3.solver import CfgSetup, CustomInitialConditions
 from nsfds3.solver.averages import Recorder
 from nsfds3.solver.flow import Driver
+from nsfds3.solver.jet import JetDriver
+from nsfds3.solver.les import Budget
 from nsfds3.solver.relaxation import Relaxation
 from nsfds3.solver.walls import Walls
 
@@ -115,6 +117,8 @@ class FDTD:
 
         if cfg.flow.velocity and 'A' in msh.bc and not getattr(cfdtd, 'ABSORBS_FLOW', False):
             raise RuntimeError('flow: a more recent version of libfds is needed to have a flow through absorbing zones')
+        if cfg.jet and not hasattr(cfdtd.cFdtd2d, 'absorb_to'):
+            raise RuntimeError('jet: a more recent version of libfds is needed')
 
         self._check_filter()
         self._check_cfl()
@@ -135,10 +139,14 @@ class FDTD:
         self.csolver = cFdtd(self.cfg, self.msh, ics=self.ics)
         self.driver = Driver(cfg.flow, msh, self.csolver, cfg.dt)
         self.walls = Walls(cfg, msh, self.csolver) if cfg.sol.losses or cfg.impedance else None
+        self.jet = JetDriver(cfg, msh, self.csolver) if cfg.jet else None
+        self.budget = Budget(cfg, msh, self.csolver) if cfg.sol.les else None
         self.relaxation = Relaxation(cfg, msh, self.csolver) if cfg.relaxation else None
         self.averages = Recorder(cfg.avg, self.csolver, msh.ndim, 1 / (cfg.avg.frequency * cfg.seconds)) if cfg.avg else None
         if not self.ics.has_old_fields:
             self.driver.move_walls(0)
+            if self.jet:
+                self.jet.start(cfg, msh, self.csolver)
         if self.cfg.prb:
             self.probes = numpy.zeros((len(cfg.prb), cfg.sol.ns))
 
@@ -180,7 +188,7 @@ class FDTD:
         The time step only depends on `steps` and `cfl`, while the points of a curvilinear grid can be closer.
         The measured limit of `cfl * msh.distortion` is about 1. Waves are faster with a flow.
         """
-        distortion = self.msh.distortion * (1 + numpy.linalg.norm(self.cfg.flow.velocity or 0) / self.cfg.tp.c0)
+        distortion = self.msh.distortion * (1 + max(numpy.linalg.norm(self.cfg.flow.velocity or 0), self.cfg.jet.velocity) / self.cfg.tp.c0)
         if not self.quiet and self.cfg.sol.cfl * distortion > limit:
             print('[bold bright_magenta]Warning : time step may be too large to be stable on this grid '
                   f'(effective cfl of {self.cfg.sol.cfl * distortion:.2f}).\n'
@@ -249,9 +257,18 @@ class FDTD:
             for self.cfg.sol.it in track(range(self.cfg.sol.it + 1, self.cfg.sol.nt + 1),
                                          disable=self.quiet):
                 self._eulerian_fluxes()
+                measure = self.budget and not self.cfg.sol.it % self.cfg.sol.ns
+                if measure:
+                    self.budget.start()
                 self._viscous_fluxes()
+                if measure:
+                    self.budget.add('viscosity')
                 self._selective_filter()
+                if measure:
+                    self.budget.add('filter')
                 self._shock_capture()
+                if measure:
+                    self.budget.add('capture')
                 self._relaxation()
                 self._vorticity()
                 self._averages()
@@ -287,6 +304,8 @@ class FDTD:
     @misc.timer
     def _eulerian_fluxes(self):
         """Compute Eulerian fluxes. Boundary layers and materials let some fluid go through the walls."""
+        if self.jet:
+            self.jet.update(self.cfg.sol.it)
         if self.walls:
             self.walls.update()
         self.csolver.efluxes_integrate()
@@ -381,6 +400,9 @@ class FDTD:
         if self.cfg.sol.save_p:
             self.sfile.create_dataset(f'p_it{self.cfg.sol.it}', data=self.csolver.p)
 
+        if self.budget and self.cfg.sol.it:
+            self.sfile.create_dataset(f'les_it{self.cfg.sol.it}', data=self.budget.values)
+
         # Unload probe values (nothing yet at the initial save, when it < ns)
         if self.cfg.prb and self.cfg.sol.it >= self.cfg.sol.ns:
             self.sfile['probe_values'][:, self.cfg.sol.it - self.cfg.sol.ns:self.cfg.sol.it] = self.probes
@@ -415,7 +437,7 @@ class FDTD:
             self.sfile.create_dataset(f'rw_it{self.cfg.sol.it}', data=self.csolver.rw)
         if self.walls:
             self.sfile.create_dataset(f'walls_it{self.cfg.sol.it}', data=self.walls.state)
-        for name in ('relaxation', 'averages'):
+        for name in ('jet', 'relaxation', 'averages'):
             if getattr(self, name):
                 self.sfile.create_dataset(f'state_{name}_it{self.cfg.sol.it}', data=getattr(self, name).state)
 
@@ -455,7 +477,7 @@ class FDTD:
             self._delete_iterations(self.cfg.sol.it + 1)
             if self.walls and f'walls_it{self.cfg.sol.it}' in self.sfile:
                 self.walls.state = self.sfile[f'walls_it{self.cfg.sol.it}'][:]
-            for name in ('relaxation', 'averages'):
+            for name in ('jet', 'relaxation', 'averages'):
                 if getattr(self, name) and f'state_{name}_it{self.cfg.sol.it}' in self.sfile:
                     getattr(self, name).state = self.sfile[f'state_{name}_it{self.cfg.sol.it}'][:]
             probes = numpy.zeros((len(self.cfg.prb), self.cfg.sol.nt))

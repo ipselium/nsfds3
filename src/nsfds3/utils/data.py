@@ -506,6 +506,21 @@ class Hdf5Wrapper:
         iteration = iterations[-1] if iteration is None else iteration
         return iterations, self.data[f'{prefix}{iteration}'][...].transpose(self.T)
 
+    def dissipation(self):
+        """Get the dissipation of the kinetic energy (large eddy simulations: `les = True`).
+
+        Returns
+        -------
+        dict
+            iterations, energy [J/m^3], viscosity, filter and capture [W/m^3]: mean values in the domain, without the
+            absorbing zones. The part of the filter is that of the small eddies that the grid does not describe.
+        """
+        iterations = sorted(int(key[6:]) for key in self.data.keys() if key.startswith('les_it'))
+        if not iterations:
+            raise KeyError('No large eddy simulation in this file')
+        values = [self.data[f'les_it{it}'][...] for it in iterations]
+        return dict(zip(('iterations', 'energy', 'viscosity', 'filter', 'capture'), (_np.array(iterations), *_np.transpose(values))))
+
     def get_attr(self, attr):
         """Get attribute from hdf5 file. attr must be string."""
         return self.data.attrs[attr]

@@ -29,6 +29,10 @@ Overview
      - Another equation of state: `Water`_
    * - `[flow]`
      - Uniform flow, driving force, moving walls: `Flows`_
+   * - `[jet]`
+     - Jet that enters the domain: `Jets`_
+   * - `les`
+     - Dissipation by the eddies smaller than the grid: `Large eddy simulations`_
    * - `[sources]`, faces `V`
      - Energy or pressure given to the fluid: `Sources`_
 
@@ -158,12 +162,20 @@ replaced by 16 variables :math:`m_k` at each point of the wall, which only need 
 
 where :math:`s` is the divergence or the pressure. The coefficients are chosen so that the wall never gives energy to the fluid.
 
+This formula is that of a layer much thinner than the size of the motion along the wall. For slow motions of wavenumber :math:`k` along the wall, whose layer is
+as thick as :math:`1 / k`, it would give disturbances that grow like :math:`e^{\nu k^2 t}`. The vorticity also diffuses along the wall, which prevents it:
+:math:`i \omega` becomes :math:`i \omega + \beta \nu k^2`, with :math:`\beta = 1` in theory. In the solver, the variables :math:`m_k` diffuse along the wall
+with :math:`\beta = 6`, a value that is also stable in the corners. The effect on the waves is negligible: :math:`\nu k^2 / \omega` is about :math:`10^{-6}` at 1 kHz in air.
+
 **Assumptions:** the boundary layer is much thinner than the duct, the obstacles, the radius of the walls and the wavelength. The disturbances are small. There is no
 flow along the wall.
 
 **Not described:** acoustic streaming, separation, turbulence, and the losses far from the walls.
 
 **Checked:** within 1 % of Kirchhoff's theory in 2d and 3d ducts, on straight and distorted grids, and of the exact modes between two cylinders.
+
+**Limit:** the step of the grid must be larger than :math:`15 \sqrt{\nu\, \Delta t}` in 2d, and :math:`21 \sqrt{\nu\, \Delta t}` in 3d (about 4 and 8 µm in air). With smaller
+steps, the simulation is refused: the grid can describe the boundary layers, with `viscous fluxes = True`.
 
 Impedance of the walls
 ======================
@@ -199,6 +211,10 @@ In time, the admittance is a sum of a direct part and of simple poles. Each pole
 
 This is exact for the first kind of materials. For porous layers, the poles are fitted on the frequencies described by the grid. A warning is displayed if the error on the
 reflection is above 2 %.
+
+The variables :math:`\phi_k` follow the trapezoidal rule: like the material, the discrete wall can not give energy to the fluid. A part of their response is
+immediate, and is applied with :math:`D` at each stage of the time integration. If the immediate response is too strong for the time step, the simulation would
+diverge: it is refused, and the largest `cfl` is given.
 
 **Assumptions:** the reaction is local: the velocity only depends on the pressure at the same point. There is no flow along the wall. A material replaces the
 boundary layers of `wall losses`.
@@ -283,6 +299,54 @@ The section `[flow]` changes the initial fields, the walls and the momentum:
 
 - `walls`: :math:`\mathbf{u} = \mathbf{U}_w` on the wall instead of 0, constant or :math:`\mathbf{U}_w \cos(2 \pi f t)`. Needs viscous fluxes.
 - `initial`: initial velocity and pressure given by a Python function.
+
+Jets
+====
+
+The section `[jet]` brings the fields of the left absorbing zone back to those of a jet of axis :math:`x`, instead of the fluid at rest. With :math:`d` the
+distance to the axis (:math:`|y|` in 2d: the jet is then plane), :math:`r_0` the radius, and :math:`\delta_\theta` the momentum thickness of the shear layers:
+
+.. math::
+
+   \phi(d) &= \frac{1}{2} \left[ 1 + \tanh \left( \frac{r_0 - d}{2 \delta_\theta} \right) \right], \qquad u = U + (U_j - U)\, \phi, \qquad p = p_0 + (p_j - p_0)\, \phi \\
+   T &= T_0 + (T_j - T_0)\, \phi + \frac{(U_j - U)^2}{2 c_p}\, \phi\, (1 - \phi), \qquad \rho = \frac{p}{R T}
+
+The temperature is that of the law of Crocco and Busemann. :math:`U` is the velocity of the uniform flow (`[flow]`), and 0 by default.
+
+Without disturbance, the shear layers would remain laminar for a long time. At each iteration, vortices without divergence and of random strength
+:math:`\epsilon_n` between -1 and 1 are added to the velocity, one radius after the absorbing zone [3]_. In 2d, there is one on each side of the axis:
+
+.. math::
+
+   u' = \alpha U_j\, \epsilon_n\, \frac{2 (d - r_0)}{b}\, G, \qquad v'_d = - \alpha U_j\, \epsilon_n\, \frac{2 (x - x_e)}{b}\, G, \qquad
+   G = \exp \left[ - \ln 2\, \frac{(x - x_e)^2 + (d - r_0)^2}{b^2} \right]
+
+where :math:`\alpha` is `excitation`, and :math:`b` is 3 steps of the grid. In 3d, these are vortex rings, with the first 4 azimuthal modes.
+
+In the right absorbing zone, the fluid is brought back to the mean flow that enters it, computed during the simulation over the last :math:`50\, r_0 / U_j`,
+and to the pressure :math:`p_0`.
+
+- The nozzle is not described: the profile is imposed in the absorbing zone.
+- In 2d, the vortices pair without breaking into turbulence. They are larger and louder than those of a round jet: this is not a prediction of the noise.
+
+Large eddy simulations
+======================
+
+With `les = True`, the dissipation by the eddies smaller than the grid is left to the selective filter, without turbulent viscosity [4]_. The equations
+are the same, and the filter becomes stronger (:math:`\chi = 0.99`, see `Numerical terms`_), so that energy does not accumulate at the smallest scales. Viscous
+fluxes must remain enabled if the Reynolds number matters.
+
+The kinetic energy :math:`E_k` per unit of volume, removed by each step, is computed every `ns` iterations in the domain without its absorbing zones:
+
+.. math::
+
+   \varepsilon = - \frac{E_k^{after} - E_k^{before}}{\Delta t}
+
+It is given by :py:meth:`nsfds3.utils.Hdf5Wrapper.dissipation`. If the part of the filter is small, the simulation is almost direct. If it dominates, the
+flow is less viscous than the grid allows to describe, and the smallest vortices depend on the grid.
+
+Validation: Taylor-Green vortex at a Reynolds number of 1600, in 3d. With :math:`64^3` points, the largest dissipation is 0.0130 at :math:`t = 9.1`. The direct simulations
+of the literature give about 0.0128 at 9.0. The filter then does about two thirds of it.
 
 Sources
 =======
@@ -370,3 +434,9 @@ References
 
 .. [2] C. Bogey, N. de Cacqueray, C. Bailly, "A shock-capturing methodology based on adaptative spatial filtering for high-order non-linear
        computations", Journal of Computational Physics, Volume 228, Issue 5, 2009, Pages 1447-1465.
+
+.. [3] C. Bogey, C. Bailly, "Effects of inflow conditions and forcing on subsonic jet flows and noise", AIAA Journal, Volume 43, Issue 5, 2005,
+       Pages 1000-1007.
+
+.. [4] C. Bogey, C. Bailly, "Large eddy simulations of transitional round jets: influence of the Reynolds number on flow development and energy
+       dissipation", Physics of Fluids, Volume 18, 065101, 2006.

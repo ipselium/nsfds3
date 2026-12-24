@@ -46,7 +46,7 @@ from nsfds3.cpgrid.utils import GridError
 from nsfds3.graphics import MPLViewer
 from nsfds3.materials import Air
 from nsfds3.solver import CfgSetup, CustomInitialConditions, FDTD
-from nsfds3.solver.averages import weights
+from nsfds3.solver.averages import Averages, weights
 from nsfds3.solver.flow import SIDES
 from nsfds3.solver.impedance import Material
 from nsfds3.solver.relaxation import attenuation, relaxation_frequencies
@@ -966,16 +966,50 @@ class ModelledWallLosses(unittest.TestCase):
             self.assertLess(abs(response / (1j * omega)**order - 1)[used].max(), error)
 
     def test_derivative(self):
-        """Exact for polynomials of order 4, between the points of the wall only."""
-        x = np.cumsum(1 + 0.1 * np.sin(np.arange(20)))
-        points = np.ones((20, 2), dtype=bool)
-        points[8:10, 0] = False
-        values = np.where(points, x[:, None]**4 / 1e4, 1e6)
-        slope = (derivative(points, 0, x) @ values.ravel()).reshape(points.shape)
-        np.testing.assert_allclose(slope[points], np.broadcast_to(4 * x[:, None]**3 / 1e4, points.shape)[points], rtol=1e-8)
+        """Order 4, and 2 near the ends, between the points of the wall only. It does not create energy at the ends."""
+        points = np.ones((80, 2), dtype=bool)
+        points[38:40, 0] = False
+        error = []
+        for step in (1., 0.5):
+            x = step * np.cumsum(1 + 0.1 * np.sin(0.1 * step * np.arange(80))) / 10
+            slope = (derivative(points, 0, x) @ np.where(points, np.sin(x)[:, None], 1e6).ravel()).reshape(points.shape)
+            error.append(abs(slope - np.cos(x)[:, None]))
+        self.assertLess(error[0][points].max(), 0.02)
+        self.assertLess(error[0][5:-5, 1].max(), 1e-3)
+        matrix = derivative(np.ones((30, 1), dtype=bool), 0, np.arange(30.)).toarray()
+        weights = np.ones(30)
+        weights[:4] = weights[:-5:-1] = 17 / 48, 59 / 48, 43 / 48, 49 / 48
+        product = weights[:, None] * matrix
+        ends = np.zeros((30, 30))
+        ends[0, 0], ends[-1, -1] = -1, 1
+        np.testing.assert_allclose(product + product.T, ends, atol=1e-12)
         x = np.arange(20.)
         slope = derivative(np.ones((1, 20), dtype=bool), 1, x, 20.) @ np.sin(2 * np.pi * x / 20)
         np.testing.assert_allclose(slope, 2 * np.pi / 20 * np.cos(2 * np.pi * x / 20), atol=2e-3)
+        # Odd values on both sides of a mirror
+        mirror = np.zeros((20, 1), dtype=bool)
+        mirror[0] = mirror[-1] = True
+        slope = derivative(np.ones((20, 1), dtype=bool), 0, x, None, mirror) @ np.sin(np.pi * x / 19)
+        np.testing.assert_allclose(slope, np.pi / 19 * np.cos(np.pi * x / 19), atol=2e-3)
+
+    def test_small_grids(self):
+        """Stable in the corners, even if the thickness of the boundary layers is close to the step of the grid."""
+        script = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name)) / 'curved.py'
+        script.write_text('import numpy as np\ndef curved(x, y):\n    r = 2.2 * y.max() - y\n    return r * np.sin(x / 1.7 / y.max()), r * np.cos(x / 1.7 / y.max())\n')
+        for shape, curve, step in (((48, 32), '', 5e-6), ((48, 32), f'file={str(script)!r}\ncurvname=curved\n', 5e-5), ((20, 20, 20), '', 2e-5)):
+            with self.subTest(shape=shape, curve=bool(curve)):
+                cfg = make_cfg(f'[geometry]\n{curve}shape={shape}\nsteps={(step, ) * len(shape)}\nbc={"WW" * len(shape)}\n[solver]\n{self.options}'
+                               'wall losses=True\ncfl=0.5\n[sources]\non=False\n')
+                p = np.random.default_rng(1).normal(size=shape) * 10
+                fdtd = FDTD(cfg, build_mesh(cfg), Fields(p=p), quiet=True, overwrite=True)
+                for cfg.sol.it in range(1, 1501):
+                    fdtd._eulerian_fluxes()
+                    fdtd._selective_filter()
+                self.assertLess(acoustic_pressure(fdtd.csolver).std(), 0.2 * p.std())
+        # The grid can describe the boundary layers
+        with self.assertRaises(ValueError):
+            cfg = simple_cfg((40, 40), 'WWWW', steps=(1e-6, 1e-6), solver=f'{self.options}wall losses=True\n')
+            FDTD(cfg, build_mesh(cfg), Fields(p=np.zeros((40, 40))), quiet=True, overwrite=True)
 
     def test_obstacles(self):
         """Stable near the corners, in a closed domain where nothing else takes energy, and without loss of mass."""
@@ -1183,6 +1217,16 @@ class TimeAverages(unittest.TestCase):
             for harmonic in range(1, 5):
                 self.assertLess(abs((values * np.exp(2j * np.pi * harmonic * time / period)).sum()), 1e-12)
 
+    def test_check(self):
+        """A simulation is refused if, and only if, its last iteration comes before the first average."""
+        for frequency, periods, start in ((101.3, 1, 0), (333., 3, 50), (77.7, 2, 11)):
+            avg, dt = Averages(frequency=frequency, periods=periods, start=start), 1e-5
+            step, values = weights(1 / (frequency * dt), periods)
+            needed = start + step * len(values)
+            avg.check(dt, needed)
+            self.assertRaises(ValueError, avg.check, dt, needed - 1)
+        self.assertRaises(ValueError, Averages(frequency=1e4).check, 1e-5, 10**6)
+
     def test_fields(self):
         """Same averages as with the fields of all the iterations, in 2d and 3d, and mean flow of a wave in a wind."""
         for ndim in (2, 3):
@@ -1220,6 +1264,110 @@ class TimeAverages(unittest.TestCase):
         copy = CfgSetup(path).avg
         self.assertEqual((copy.frequency, copy.periods, copy.start), (8., 2, 10))
         self.assertFalse(simple_cfg((40, 40), 'WWWW').avg)
+
+
+class LargeEddies(unittest.TestCase):
+    """Option `les`, and section `[jet]`."""
+
+    def test_budget(self):
+        """Energy removed by the viscosity and the filter is that lost by a Taylor-Green vortex."""
+        speed, size = 0.1 * Air().c0, 24
+        length = 400 * Air().mu / Air().rho0 / speed
+        step = float(2 * np.pi * length / size)
+        cfg = make_cfg(f'[geometry]\nshape={(size, ) * 3}\nsteps={(step, ) * 3}\nbc=PPPPPP\n[solver]\nles=True\nnt=400\nns=10\n'
+                       'shock capture=False\n[files]\noverwrite=True\n[sources]\non=False\n')
+        self.assertEqual((cfg.sol.xnu_n, cfg.sol.flt_ld), (0.99, True))
+        x, y, z = 2 * np.pi * np.indices((size, ) * 3) / size
+        fields = Fields(vx=speed * np.sin(x) * np.cos(y) * np.cos(z), vy=-speed * np.cos(x) * np.sin(y) * np.cos(z), vz=0 * x,
+                        p=1.2 * speed**2 / 16 * (np.cos(2 * x) + np.cos(2 * y)) * (np.cos(2 * z) + 2))
+        FDTD(cfg, build_mesh(cfg), fields, quiet=True).run()
+        with Hdf5Wrapper(cfg.files.data_path) as data:
+            budget = data.dissipation()
+        self.assertEqual(list(budget['iterations']), list(range(10, 401, 10)))
+        self.assertTrue((budget['viscosity'] > 0).all() and (budget['filter'] >= 0).all() and not budget['capture'].any())
+        total = budget['viscosity'] + budget['filter']
+        lost = budget['energy'][0] - budget['energy'][-1]
+        self.assertAlmostEqual((total[1:] + total[:-1]).sum() / 2 * 10 * cfg.dt / lost, 1, delta=0.03)
+
+    def test_needs_filter(self):
+        with self.assertRaises(ValueError):
+            simple_cfg((40, 40), 'WWWW', solver='les=True\nselective filter=False\n')
+
+    def jet(self, ndim=2, options='radius=8e-4\nthickness=1e-4', nt=60, ns=60, extra=''):
+        """Mach 0.5 jet"""
+        shape = (70, ) + (60, ) * (ndim - 1)
+        return make_cfg(f'[geometry]\nshape={shape}\nsteps={(1e-4, ) * ndim}\nbc={"AA" * ndim}\nbz grid points=15\n[jet]\nvelocity=170.\n'
+                        f'{options}\n[solver]\nnt={nt}\nns={ns}\ncfl=0.4\n{extra}\n[files]\noverwrite=True\n[sources]\non=False\n')
+
+    def test_jet(self):
+        """Velocity, temperature and pressure at the inlet, and vortices without divergence, in 2d and 3d."""
+        for ndim in (2, 3):
+            with self.subTest(ndim=ndim):
+                cfg = self.jet(ndim, 'radius=8e-4\nthickness=1e-4\ntemperature=100.\npressure=1.2')
+                fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
+                fdtd.run()
+                r, ru, p = (np.asarray(getattr(fdtd.csolver, name)) for name in ('r', 'ru', 'p'))
+                axis, corner = (0, ) + (30, ) * (ndim - 1), (0, ) * ndim
+                self.assertAlmostEqual(ru[axis] / r[axis], 170, delta=0.2)
+                self.assertAlmostEqual(p[axis] / cfg.tp.p0, 1.2, delta=2e-3)
+                self.assertAlmostEqual(p[axis] / r[axis] / cfg.tp.R, 373.15, delta=0.5)
+                self.assertAlmostEqual(ru[corner], 0, delta=1e-3)
+                self.assertTrue(np.isfinite(p).all())
+
+                axes = [slice(4, -4)] * ndim
+                modes = fdtd.jet.modes if ndim == 2 else fdtd.jet.modes[:1]
+                for mode in modes:
+                    velocity = [v * mode for v in fdtd.jet.vortex]
+                    gradients = [np.gradient(v, 1e-4, axis=i)[tuple(axes)] for i, v in enumerate(velocity)]
+                    self.assertLess(abs(sum(gradients)).max(), 0.12 * abs(gradients[0]).max())
+
+    def test_jet_resume(self):
+        """Same fields after a simulation in two parts."""
+        fields = []
+        for first in (60, 30):
+            cfg = self.jet(nt=first, ns=30)
+            FDTD(cfg, build_mesh(cfg), quiet=True).run()
+            if first == 30:
+                cfg = CfgSetup(cfg.cfgfile)
+                cfg.sol.nt, cfg.sol.resume = 60, True
+                FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True).run()
+            with Hdf5Wrapper(cfg.files.data_path) as data:
+                fields.append(data.get('p', 60))
+        np.testing.assert_allclose(*fields, atol=1e-8)
+
+    def test_jet_refused(self):
+        for options in ('radius=0.', 'radius=8e-4\nthickness=1e-5', 'radius=1e-3\ncenter=(80, )', 'radius=1e-3\npressure=0.'):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.jet(options=options)
+        with self.assertRaises(ValueError):
+            simple_cfg((60, 60), 'WWAA', geometry='[jet]\nvelocity=10.\nradius=1.\n')
+
+    def test_jet_configuration(self):
+        cfg = self.jet(options='radius=8e-4\nthickness=1e-4\ncenter=(28, )\nexcitation=0.01')
+        path = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name)) / 'copy.conf'
+        cfg.write(path)
+        self.assertEqual(CfgSetup(path).jet, cfg.jet)
+        self.assertFalse(simple_cfg((40, 40), 'WWWW').jet)
+
+
+class EulerBands(unittest.TestCase):
+    """Eulerian fluxes by bands: same results, whatever the number of threads."""
+
+    def test_bands(self):
+        obstacles = 'obstacles=[((30, 20), (18, 18)), ((0, 50), (20, 14))]\n'
+        for shape, bc, more in (((64, 64), 'WWWW', obstacles), ((64, 64), 'PPWW', 'obstacles=[((30, 20), (12, 18))]\n'), ((90, 64), 'AAPP', ''),
+                                ((28, 28, 28), 'WWWWWW', 'obstacles=[((0, 0, 0), (12, 12, 12))]\n'), ((40, 24, 16), 'PPWWPP', '')):
+            with self.subTest(shape=shape, bc=bc):
+                fields = []
+                for bands in (0, 2):
+                    with mock.patch.object(cfdtd, 'EULER_BANDS', bands):
+                        cfg = simple_cfg(shape, bc, geometry=more)
+                        fdtd = FDTD(cfg, build_mesh(cfg), Fields(p=np.random.default_rng(0).normal(size=shape)), quiet=True, overwrite=True)
+                        for _ in range(20):
+                            fdtd._eulerian_fluxes()
+                            fdtd._selective_filter()
+                        fields.append([np.array(getattr(fdtd.csolver, name)) for name in ('r', 'ru', 'rv', 're')])
+                np.testing.assert_array_equal(*fields)
 
 
 class Impedances(unittest.TestCase):
@@ -1295,14 +1443,15 @@ class Impedances(unittest.TestCase):
 
     def test_porous(self):
         """The approximation is accurate, and never gives energy to the fluid."""
-        tp, omega = Air(), 2 * np.pi * np.logspace(1.5, 3.5, 300)
+        tp, dt, omega = Air(), 1e-5, 2 * np.pi * np.logspace(1.5, 3.5, 300)
         for resistivity, thickness in ((2e3, 0.1), (5e3, 0.02), (1e4, 0.05), (1e5, 0.01)):
             material = Material({'resistivity': resistivity, 'thickness': thickness})
-            poles, residues, direct = material.rational(tp, 1e-5, 3200.)
+            poles, residues, direct = material.rational(tp, dt, 3200.)
             self.assertLess(poles.real.max(), 0)
             def admittance(omega):
                 return tp.rho0 * tp.c0 * (direct + (residues / (1j * omega[:, None] - poles)).sum(axis=1))
-            exact, value = tp.rho0 * tp.c0 * material.admittance(omega, tp), admittance(omega)
+            # The trapezoidal rule of the solver changes the frequencies
+            exact, value = tp.rho0 * tp.c0 * material.admittance(omega, tp), admittance(2 / dt * np.tan(omega * dt / 2))
             self.assertLess(abs(2 * (value - exact) / (1 + value) / (1 + exact)).max(), 0.01)
             self.assertGreater(admittance(np.logspace(0, 8, 3000)).real.min(), -1e-6)
 
@@ -1319,13 +1468,34 @@ class Impedances(unittest.TestCase):
             with self.subTest(material=material):
                 self.assertLess(acoustic_pressure(fdtd.csolver).std(), p.std())
 
+    def test_porous_corners(self):
+        """Usual foams are accepted and stable with the default time step in 3d, thin and light layers are refused."""
+        shape, faces = (24, 24, 24), (*SIDES, 'obstacles')
+        def configuration(step, resistivity, thickness):
+            material = {'resistivity': resistivity, 'thickness': thickness}
+            return make_cfg(f'[geometry]\nshape={shape}\nsteps={(step, ) * 3}\nbc=WWWWWW\nobstacles=[((0, 0, 0), (11, 11, 11))]\n[solver]\n'
+                            f'{self.options}cfl=0.5\n[impedance]\n' + ''.join(f'{name}={material}\n' for name in faces) + '[sources]\non=False\n')
+        for step in (0.01, 0.05):
+            with self.subTest(step=step):
+                cfg = configuration(step, 1e4, 0.05)
+                p = np.random.default_rng(1).normal(size=shape) * 10
+                fdtd = FDTD(cfg, build_mesh(cfg), Fields(p=p), quiet=True, overwrite=True)
+                for cfg.sol.it in range(1, 601):
+                    fdtd._eulerian_fluxes()
+                    fdtd._selective_filter()
+                self.assertLess(acoustic_pressure(fdtd.csolver).std(), 0.1 * p.std())
+        with self.assertRaisesRegex(ValueError, 'cfl = .* thicker or more resistive layer'):
+            configuration(0.01, 1e3, 0.02)
+
     def test_refused(self):
         good = {'resistance': 400.}
         for section, solver, bc in (('left={"resistance": 50.}', '', 'WWWW'), ('left={"colour": 1.}', '', 'WWWW'), ('left={"stiffness": 1e5}', '', 'WWWW'),
                                     ('left={"resistivity": 1e4}', '', 'WWWW'), ('left={"resistance": -1.}', '', 'WWWW'), (f'left={good}', '', 'AWWW'),
-                                    (f'top={good}', '', 'WWWW'), (f'obstacles=[{good}]', '', 'WWWW'), (f'left={good}', 'viscous fluxes=True\n', 'WWWW')):
+                                    (f'top={good}', '', 'WWWW'), (f'obstacles=[{good}, {good}]', '', 'WWWW'), (f'left={good}', 'viscous fluxes=True\n', 'WWWW'),
+                                    (f'obstacles={{"top": {good}}}', '', 'WWWW'), (f'obstacles={{"left": {good}, "resistance": 1.}}', '', 'WWWW'),
+                                    ('obstacles={"left": {"resistance": 50.}}', '', 'WWWW'), (f'obstacles={{"left": 400.}}', '', 'WWWW')):
             with self.subTest(section=section, solver=solver, bc=bc), self.assertRaises(ValueError):
-                make_cfg(f'[geometry]\nshape=(64, 64)\nsteps=(1., 1.)\nbc={bc}\n[solver]\n{solver or self.options}[impedance]\n{section}\n')
+                make_cfg(f'[geometry]\nshape=(64, 64)\nsteps=(1., 1.)\nbc={bc}\nobstacles=[((20, 20), (15, 15))]\n[solver]\n{solver or self.options}[impedance]\n{section}\n')
 
     def test_configuration(self):
         section = 'left={"resistance": 400.}\nobstacles=[None, {"resistivity": 1e4, "thickness": 0.05}]\n'
@@ -1336,6 +1506,62 @@ class Impedances(unittest.TestCase):
         self.assertEqual(CfgSetup(path).impedance, cfg.impedance)
         self.assertTrue(cfg.impedance)
         self.assertFalse(simple_cfg((40, 40), 'WWWW').impedance)
+
+    def test_faces(self):
+        """Each face of an obstacle can have its own material: a plane wave is only absorbed by the face that it reaches."""
+        def reflection(section, obstacles='((150, 0), (30, 40))', shape=(400, 40)):
+            cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps=(0.01, 0.01)\nbc=AAWW\nobstacles=[{obstacles}]\n'
+                           f'[solver]\n{self.options}cfl=0.5\n[impedance]\nobstacles={section}\n[sources]\non=False\n')
+            path = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name)) / 'copy.conf'
+            cfg.write(path)
+            self.assertEqual(CfgSetup(path).impedance, cfg.impedance)
+            fdtd = FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
+            tp, x = cfg.tp, np.arange(shape[0])
+            p = np.exp(-np.log(2) * ((x - 90) / 8)**2)[:, None] * np.ones(shape)
+            fields, u = fdtd.csolver, p / (tp.rho0 * tp.c0)
+            np.asarray(fields.r)[...] = tp.rho0 + p / tp.c0**2
+            np.asarray(fields.ru)[...] = tp.rho0 * u
+            np.asarray(fields.re)[...] = (tp.p0 + p) / (tp.gamma - 1) + 0.5 * tp.rho0 * u**2
+            for cfg.sol.it in range(1, 201):
+                fdtd._eulerian_fluxes()
+                fdtd._selective_filter()
+            return abs(acoustic_pressure(fields)[25:145]).max(), fdtd
+
+        matched = {'resistance': 411.8}
+        rigid, _ = reflection(None)
+        self.assertGreater(rigid, 0.9)
+        self.assertLess(reflection({'left': matched})[0], 0.02)
+        self.assertLess(reflection(matched)[0], 0.02)
+        for side in ('right', 'front', 'back'):
+            with self.subTest(side=side):
+                self.assertAlmostEqual(reflection({side: matched})[0], rigid, delta=0.02)
+
+        # Walls of the solver, for an obstacle away from the others
+        faces = {'left': {'resistance': 500.}, 'front': None, 'back': {'resistance': 600.}}
+        _, fdtd = reflection([None, faces], '((150, 0), (30, 40)), ((250, 12), (20, 15))')
+        found = {(index[0].start, index[0].stop - 1, index[1].start, index[1].stop - 1) for index, _ in fdtd.walls.walls}
+        self.assertEqual(found, {(250, 250, 12, 26), (250, 269, 26, 26)})
+
+    def test_faces_are_stable(self):
+        """Different materials meet at the corners."""
+        foam, panel = {'resistivity': 1e4, 'thickness': 0.05}, {'resistance': 800., 'mass': 0.3}
+        for shape, step, faces in (((64, 64), 0.02, {'left': foam, 'back': panel}), ((64, 64), 0.02, {'left': foam, 'right': panel, 'front': panel, 'back': foam}),
+                                   ((40, 40, 40), 0.02, {'left': foam, 'back': panel, 'top': foam})):
+            with self.subTest(faces=faces, shape=shape):
+                n = len(shape)
+                cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps={(step, ) * n}\nbc={"WW" * n}\nobstacles=[({(14, ) * n}, {(13, ) * n})]\n'
+                               f'[solver]\n{self.options}cfl=0.3\n[impedance]\nobstacles={faces}\n[sources]\non=False\n')
+                fdtd = FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
+                p = np.random.default_rng(1).normal(size=shape)
+                np.asarray(fdtd.csolver.re)[...] += p / (cfg.tp.gamma - 1)
+                left = []
+                for cfg.sol.it in range(1, 1201):
+                    fdtd._eulerian_fluxes()
+                    fdtd._selective_filter()
+                    if cfg.sol.it % 300 == 0:
+                        left.append(acoustic_pressure(fdtd.csolver).std() / p.std())
+                self.assertLess(left[0], 0.4)
+                self.assertEqual(left, sorted(left, reverse=True))
 
 
 class BoundaryLayers(unittest.TestCase):
@@ -2374,7 +2600,13 @@ class TestThreadLimits(unittest.TestCase):
     def test_no_limit(self):
         self.assertEqual(self.counts(before='os.cpu_count = lambda: 1'), [1])
         if not hasattr(os, 'sched_getaffinity') or len(os.sched_getaffinity(0)) == os.cpu_count():
-            self.assertEqual(self.counts(), [1, *range(2, os.cpu_count(), 2)])
+            counts = self.counts()
+            self.assertEqual((counts[0], counts[-1]), (1, max((os.cpu_count() - 1) // 2 * 2, 1)))
+
+    def test_few_trials(self):
+        """All the even numbers were tried: the first 160 iterations of the filter, every 500 iterations, with 64 processors."""
+        counts = self.counts(before='os.cpu_count = lambda: 64; os.environ["OMP_NUM_THREADS"] = "64"')
+        self.assertEqual(counts, [1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 62])
 
     @unittest.skipUnless(hasattr(os, 'sched_setaffinity') and os.cpu_count() > 2, 'Linux only')
     def test_affinity(self):

@@ -76,9 +76,14 @@ class Material:
         if self.porous:
             band, scale = 2 * np.pi * fmax * np.array([1e-3, 2]), tp._rho0 * tp._c0
             omega = np.linspace(*band, 500)
-            exact, best = self._admittance(omega, tp), np.inf
+
+            def target(w):
+                # The trapezoidal rule gives at the frequency 2 / dt * atan(w * dt / 2) the value of the fit at w
+                return self._admittance(2 / dt * np.arctan(w * dt / 2), tp)
+
+            exact, best = target(omega), np.inf
             for number in range(8, 26, 4):
-                found = fit(lambda w: self._admittance(w, tp), band, scale, number)
+                found = fit(target, band, scale, number)
                 value = found[2] + (found[1] / (1j * omega[:, None] - found[0])).sum(axis=1)
                 # Error on the reflection coefficient
                 error = abs(2 * scale * (value - exact) / (1 + scale * value) / (1 + scale * exact)).max()
@@ -101,17 +106,30 @@ class Material:
                     gap = 1e-6 * (r + np.sqrt(k * m))
                 poles = np.array([-r + gap, -r - gap]) / (2 * m)
                 residues, direct = poles * np.array([1, -1]) / gap, 0.
-        # Memories that are much faster than the time step
-        fast = abs(poles) * dt > 3
-        direct += float((-residues[fast] / poles[fast]).real.sum())
-        used = ~fast & (residues != 0)
+        used = residues != 0
         return poles[used], residues[used], direct
 
 
-def gains(poles, dt):
-    """Effect on the memories of a constant pressure during a time step."""
-    still = poles == 0
-    return np.where(still, dt, np.expm1(poles * dt) / np.where(still, 1, poles))
+def trapezoidal(poles, dt):
+    """Trapezoidal rule for the memories of a wall: m[n+1] = decay * m[n] + gain * (p[n] + p[n+1]).
+
+    The mean of m[n] and m[n+1] is mean * m[n] + gain * (p[n] + p[n+1]) / 2.
+
+    Returns
+    -------
+    decay, gain, mean
+        Coefficients, for each pole
+    """
+    half = poles * dt / 2
+    return (1 + half) / (1 - half), dt / 2 / (1 - half), 1 / (1 - half)
+
+
+def discrete_admittance(poles, residues, direct, dt, cfl):
+    """Admittance of the wall computed by the solver: its immediate part, and its largest value below 20 points per wavelength."""
+    decay, gain, _ = trapezoidal(poles, dt)
+    shift = np.exp(1j * np.linspace(0.1 * np.pi * min(cfl, 1), np.pi, 2000))[:, None]
+    values = direct + (residues * gain * (shift + 1) / (shift - decay)).sum(axis=1)
+    return float(direct + (residues * gain).sum().real), float(abs(values).max())
 
 
 def fit(function, band, scale, number=8, iterations=25):
@@ -190,6 +208,17 @@ def fit(function, band, scale, number=8, iterations=25):
     return poles, residues, float(solution[-1] - min(lowest, 0))
 
 
+def read_materials(value, sides):
+    """Material of an obstacle, or dictionary of the materials of its faces: {'left': material, 'top': material...}."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not any(name in SIDES for name in value):
+        return Material(value)
+    if wrong := [name for name in value if name not in sides]:
+        raise ValueError(f'impedance: {wrong[0]} is not a face of an obstacle. Expected: {", ".join(sides)}')
+    return {side: Material(material) for side, material in value.items() if material is not None}
+
+
 class Impedance:
     """Section `[impedance]` of the configuration.
 
@@ -198,15 +227,17 @@ class Impedance:
     sides: dict
         Materials of the sides of the domain: {'left'|'right'|'front'|'back'|'bottom'|'top': material, ...}
     obstacles: dict, list or tuple, optional
-        Material of all the obstacles, or one material (or None: rigid) for each obstacle
+        Material of all the obstacles, or one material (or None: rigid) for each obstacle. Instead of a material, a dictionary
+        gives those of the faces: {'left': material, 'top': material...}. The other faces are rigid
     geo: Geometry
         Geometry of the simulation
     vsc: bool
         Whether viscous fluxes are computed or not
     """
 
-    # Largest admittances * rho0 * c0 * cfl, whether the wall reacts immediately or at the next time step
-    INSTANT, DELAYED = 1.5, 0.7
+    # Largest reactions during a time step: admittances * rho0 * c0 * cfl, measured with random fields in rooms with obstacles.
+    # RESONANT is used instead of INSTANT if the largest admittance at the frequencies that the grid can carry is higher than PEAK
+    INSTANT, RESONANT, PEAK, LOSSLESS = 1.5, 1.05, 5., 0.18
 
     def __init__(self, sides=None, obstacles=None, geo=None, vsc=False):
         self.sides = {side: Material(value) for side, value in (sides or {}).items() if value is not None}
@@ -219,12 +250,18 @@ class Impedance:
                 raise ValueError(f'impedance: {number} materials expected, one for each obstacle')
         else:
             obstacles = [obstacles] * number
-        self.obstacles = [None if value is None else Material(value) for value in obstacles]
+        self.obstacles = [read_materials(value, SIDES[:2 * self.ndim]) for value in obstacles]
         if self and vsc:
             raise ValueError('impedance: not available with `viscous fluxes = True`')
 
     def __bool__(self):
         return bool(self.sides) or any(self.obstacles)
+
+    @property
+    def materials(self):
+        """All the materials, once each."""
+        faces = [m for value in self.obstacles if value for m in (value.values() if isinstance(value, dict) else [value])]
+        return list({str(m): m for m in (*self.sides.values(), *faces)}.values())
 
     def __eq__(self, other):
         return isinstance(other, Impedance) and (self.sides, self.obstacles) == (other.sides, other.obstacles)
@@ -241,20 +278,22 @@ class Impedance:
         """The solver diverges if a wall reacts too strongly during a time step. The effects of the walls add up at the corners.
         On curvilinear grids, `refinement` is the ratio between the smallest step and the distance of the first points to the walls."""
         number = self.ndim if any(self.obstacles) else len({SIDES.index(side) // 2 for side in self.sides})
-        for material in {str(m): m for m in (*self.sides.values(), *self.obstacles) if m}.values():
-            poles, residues, direct = material.rational(tp, dt, fmax)
-            delayed = abs((residues * gains(poles, dt)).sum())
-            if not material.porous and not material.values.get('resistance'):
-                delayed *= 2        # Nothing takes energy: more sensitive
-            ratio = number * refinement * tp.rho0 * tp.c0 * cfl * (direct / self.INSTANT + delayed / self.DELAYED)
+        scale = number * refinement * tp.rho0 * tp.c0 * cfl
+        for material in self.materials:
+            instant, peak = discrete_admittance(*material.rational(tp, dt, fmax), dt, cfl)
+            limit = self.RESONANT if peak * scale > self.PEAK else self.INSTANT
+            if not material.porous and material.values.get('resistance', 0) < 0.05 * tp._rho0 * tp._c0:
+                limit = self.LOSSLESS       # Almost nothing takes energy: more sensitive
+            ratio = instant * scale / limit
             if ratio > 1:
+                advice = 'a thicker or more resistive layer' if material.porous else 'a larger resistance or mass'
                 raise ValueError(f'impedance: {material} is too low for this time step, and the simulation would diverge. '
-                                 f'Use cfl = {np.floor(100 * cfl / ratio) / 100:.2f} or less, or add a mass')
+                                 f'Use cfl = {np.floor(100 * cfl / ratio) / 100:.2f} or less, or {advice}')
 
     def material(self, msh, axis, normal, location):
         """Material of a wall of the solver, None if it is rigid."""
         for obstacle, material in zip(msh.obstacles, self.obstacles):
             for face in obstacle.faces:
                 if (face.axis, face.normal) == (axis, normal) and tuple(tuple(c) for c in face.cn) == location:
-                    return material
+                    return material.get(face.side) if isinstance(material, dict) else material
         return self.sides.get(SIDES[2 * axis + (normal == -1)])

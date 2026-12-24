@@ -2,7 +2,7 @@
 
 The ring is a periodic channel, one wavelength long, without curvature. Two sources with a phase shift of 90 degrees make a
 progressive wave; only one of them makes a standing wave. They are spread along the ring as cosines, so that the wave is pure.
-The mean velocity over each period is computed during the simulation. It gives progressive.npz, and progressive.mp4.
+The mean velocity is given by the section [averages] of ring.conf. It gives progressive.npz, and progressive.mp4.
 """
 
 import sys
@@ -10,13 +10,14 @@ import sys
 import numpy as np
 from nsfds3.cpgrid import build_mesh
 from nsfds3.solver import FDTD, CfgSetup
+from nsfds3.utils import Hdf5Wrapper
 
 SPEED = 0.8         # Strength of the sources [m/s]. The amplitude of the wave is about 11 times higher
-PERIOD = 1712       # Iterations, multiple of 8 (see below). The wave is slower than in a free field, because of the walls
+PERIOD = 1712       # Iterations. The wave is slower than in a free field, because of the walls
 
 
 class Ring(FDTD):
-    """Mass sources whose mean is zero, and mean values over each period."""
+    """Mass sources whose mean is zero, and amplitude of the wave over each period."""
 
     wave = 'progressive'
 
@@ -24,30 +25,22 @@ class Ring(FDTD):
         """Called at the end of each iteration."""
         super()._p_update_probes()
         s, tp, it = self.csolver, self.cfg.tp, self.cfg.sol.it
-        r, ru, rv, re = (np.asarray(getattr(s, name)) for name in ('r', 'ru', 'rv', 're'))
-        if not hasattr(self, 'sums'):
+        r, ru, re = (np.asarray(getattr(s, name)) for name in ('r', 'ru', 're'))
+        if not hasattr(self, 'shapes'):
             k = 2 * np.pi * np.arange(r.shape[0])[:, None] / r.shape[0]
             self.shapes = np.cos(k), np.sin(k)
             self.strength = tp.rho0 * SPEED * 2 * np.pi / (r.shape[0] * self.cfg.geo.steps[0]) * self.cfg.dt
-            self.sums, self.count = {}, 0
         phase = 2 * np.pi * it / PERIOD
         second = np.sin(phase) if self.wave == 'progressive' else 0
         mass = self.strength * min(1, it / (3 * PERIOD)) * (self.shapes[0] * np.cos(phase) + self.shapes[1] * second)
         r += mass
         re += mass * tp.c0**2 / (tp.gamma - 1)
 
-        if it % 8 == 0:      # Whole periods: otherwise, a part of the wave remains in the mean values
-            u, v = ru / r, rv / r
-            for name, value in {'u': u, 'v': v, 'u1': 2 * u * np.exp(1j * phase), 'flux': ru / tp.rho0}.items():
-                self.sums[name] = self.sums.get(name, 0) + value
-            self.count += 1
-        if it % PERIOD == 0 and self.count:
-            self.means = {name: value / self.count for name, value in self.sums.items()}
-            self.sums, self.count = {}, 0
+        self.sum = getattr(self, 'sum', 0) + 2 * ru / r * np.exp(1j * phase) / PERIOD
+        if it % PERIOD == 0:
+            self.amplitude, self.sum = self.sum, 0
             if it // PERIOD % 5 == 0:
-                axis = r.shape[1] // 2
-                print(f"period {it // PERIOD}: amplitude {abs(self.means['u1'][:, axis]).max():.3f} m/s, "
-                      f"mean velocity on the axis {self.means['u'][:, axis].min():.4f} to {self.means['u'][:, axis].max():.4f} m/s", flush=True)
+                print(f'period {it // PERIOD}: amplitude {abs(self.amplitude[:, r.shape[1] // 2]).max():.3f} m/s', flush=True)
 
 
 def movie(wave, means, steps, target, images=200):
@@ -95,8 +88,14 @@ if __name__ == '__main__':
     wave = sys.argv[1]
     cfg = CfgSetup('ring.conf')
     cfg.sol.nt = cfg.sol.ns = PERIOD * int(sys.argv[2] if len(sys.argv) > 2 else 60)
+    cfg.avg.start = cfg.sol.nt - PERIOD * cfg.avg.periods - PERIOD // 20
     Ring.wave = wave
     ring = Ring(cfg, build_mesh(cfg), overwrite=True)
     ring.run()
-    np.savez(wave, **ring.means)
-    movie(wave, ring.means, cfg.geo.steps, wave + '.mp4')
+    with Hdf5Wrapper(cfg.files.data_path) as data:
+        means = {name: data.averages(field)[1].T for name, field in (('u', 'vx'), ('v', 'vy'), ('flux', 'ru'))}
+    means['u1'] = ring.amplitude
+    axis = means['u'].shape[1] // 2
+    print(f"mean velocity on the axis: {means['u'][:, axis].min():.4f} to {means['u'][:, axis].max():.4f} m/s")
+    np.savez(wave, **means)
+    movie(wave, means, cfg.geo.steps, wave + '.mp4')

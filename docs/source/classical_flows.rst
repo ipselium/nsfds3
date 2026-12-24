@@ -193,3 +193,48 @@ References
 
 .. [3] G. A. Sod, "A survey of several finite difference methods for systems of nonlinear hyperbolic conservation laws",
        Journal of Computational Physics, Volume 27, Issue 1, 1978, Pages 1-31.
+
+Jets
+====
+
+These two plane jets are described by the section `[jet]` of their configuration file, and computed with `les = True` (see :doc:`physical_models`).
+They only need **nsfds3** and `ffmpeg`::
+
+   nsfds3 solve -c subsonic.conf
+   nsfds3 make movie p -c subsonic.conf
+   nsfds3 make movie wz -c subsonic.conf
+
+In 2d, the vortices pair without breaking into turbulence: they are larger and louder than those of a round jet. These examples are not predictions of the noise.
+
+Subsonic jet
+------------
+
+The Mach number is 0.5, with 25 points in the half height of the jet. The shear layers roll up, then the vortices pair. The selective filter does 1.5 % of the
+dissipation: at this Reynolds number, the simulation is almost direct.
+
+Configuration: :download:`subsonic.conf <examples/jets/subsonic.conf>`. Pressure, then vorticity:
+
+.. raw:: html
+
+   <video src="_static/jet_subsonic_p.mp4" width="100%" controls loop muted></video>
+
+.. raw:: html
+
+   <video src="_static/jet_subsonic_wz.mp4" width="100%" controls loop muted></video>
+
+Supersonic jet
+--------------
+
+The Mach number is 1.4, and the pressure of the jet is 1.3 times that of the fluid at rest: the jet expands, and shock cells appear. The first ones are
+5.1 half heights long on the mean pressure of the axis. For a jet with infinitely thin shear layers, the theory gives 5.4: here their thickness is not negligible. `shock capture`
+is needed, and does most of the dissipation (78 %). It is not recommended for subsonic jets, because it also damps the vortices.
+
+Configuration: :download:`supersonic.conf <examples/jets/supersonic.conf>`. Pressure, then vorticity:
+
+.. raw:: html
+
+   <video src="_static/jet_supersonic_p.mp4" width="100%" controls loop muted></video>
+
+.. raw:: html
+
+   <video src="_static/jet_supersonic_wz.mp4" width="100%" controls loop muted></video>
