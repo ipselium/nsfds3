@@ -1,9 +1,10 @@
-"""Rigid walls that do not coincide with the grid (immersed walls), in 2d and without viscosity.
+"""Rigid walls that do not coincide with the grid (immersed walls), in 2d.
 
 The points beyond the wall that are used by the schemes (ghosts) are extrapolated from the fluid, with polynomials of order 2 that satisfy
 the conditions of the wall: no flow through it, and a slope of the pressure given by its curvature. This is the ROD method
 (reconstruction for off-site data) [1]_, studied for moving walls in [2]_. Only 2 ghosts are used along each axis: the centered
-schemes and filters are narrower close to the wall. See the page `immersed_walls` of the documentation.
+schemes and filters are narrower close to the wall. With viscosity, the fluid does not slip along the walls, and the viscous terms are
+computed with compact schemes around them. See the page `immersed_walls` of the documentation.
 
 References
 ----------
@@ -16,6 +17,7 @@ References
 
 import numpy as np
 from scipy.interpolate import CubicSpline
+from scipy.ndimage import binary_dilation, distance_transform_cdt
 from scipy.spatial import cKDTree
 
 from nsfds3.solver.motion import Motion
@@ -26,6 +28,7 @@ CLOSE = 0.2         # Points of the fluid that are closer to the wall are extrap
 GHOSTS = 2          # Points beyond the wall used by the schemes
 SUPPORT = 18        # Points of the fluid used to extrapolate
 MARGIN = 11         # Smallest distance to the other walls, to the sides and to the absorbing zones
+VISCOUS = 10        # Viscous terms are computed with compact schemes up to this distance: the other schemes derive twice, and would go through the wall
 HOLLOW = 6          # Hollows of a smaller radius are treated as inner corners: there, small eddies would grow slowly
 CORNER = 4          # Size of the zone around inner corners where the fluid is at rest beyond the wall
 THICKNESS = 5       # Smallest thickness of an obstacle
@@ -218,9 +221,9 @@ class Immersed:
             return
         if cfg.ndim != 2 or cfg.geo.flat:
             raise ValueError('immersed: only available in 2d')
-        for name, used in (('curvname', cfg.geo.curvname), ('viscous fluxes = True', cfg.sol.vsc), ('wall losses', cfg.sol.losses), ('les', cfg.sol.les),
+        for name, used in (('curvname', cfg.geo.curvname), ('wall losses', cfg.sol.losses), ('les', cfg.sol.les),
                            ('selective filter = False', not cfg.sol.flt), ('medium = water', cfg.tp.medium == 'water'), ('relaxation', cfg.relaxation),
-                           ('[flow]', cfg.flow), ('[jet]', cfg.jet), ('[atmosphere]', cfg.atmosphere)):
+                           ('[flow], without viscous fluxes', cfg.flow and not cfg.sol.vsc), ('[jet]', cfg.jet), ('[atmosphere]', cfg.atmosphere)):
             if used:
                 raise ValueError(f'immersed: not available with {name}')
 
@@ -354,7 +357,7 @@ class Placement:
     SIDES = (('left', 'right'), ('bottom', 'top'))
 
     def __init__(self, cfg, msh):
-        self.shapes, self.step, self.problems = cfg.geo.immersed.shapes, min(msh.steps), []
+        self.shapes, self.step, self.problems, self.viscous = cfg.geo.immersed.shapes, min(msh.steps), [], cfg.sol.vsc
         self.c0 = cfg.tp._c0 if cfg.tp.norm else cfg.tp.c0
         self._sample(np.arange(cfg.sol.nt + 1) * cfg.seconds, cfg.seconds)
         if abs(msh.steps[0] - msh.steps[1]) > 1e-6 * self.step:
@@ -408,7 +411,7 @@ class Placement:
         return ADVISED_TURNING if any(self.turns) else ADVISED
 
     def _margin(self, n):
-        return FAR if self.shapes[n].motion else MARGIN
+        return max(FAR if self.shapes[n].motion else MARGIN, VISCOUS + 6 if self.viscous else 0)
 
     def _check_shape(self, n, shape):
         """Thickness, distance between the faces, velocity, and corners."""
@@ -490,6 +493,30 @@ def highest_frequency(cfg):
     return max(map(abs, sources + motions), default=0)
 
 
+def flow_around(cfg, msh, velocity):
+    """Uniform flow that goes around the immersed obstacles, and is at rest on their walls.
+
+    A uniform flow stopped at once by the walls would make a strong wave. Here, the stream function is constant on each wall: the divergence is zero.
+    """
+    u, v = velocity
+    axes = np.asarray(msh.x), np.asarray(msh.y)
+    x, y = np.meshgrid(*axes, indexing='ij')
+    uniform = u * y - v * x
+    stream, inside = uniform.copy(), np.zeros(x.shape, dtype=bool)
+    for shape in cfg.geo.immersed.shapes:
+        contour = shape.contour(STEP * min(msh.steps))
+        center = (contour[:, :2].min(0) + contour[:, :2].max(0)) / 2
+        size = np.hypot(*(contour[:, :2] - center).T).max()
+        around = np.flatnonzero(np.hypot(x - center[0], y - center[1]) < 5 * size)
+        for part in np.array_split(around, len(around) // 100000 + 1):
+            distance = nearest(contour, np.stack([x.ravel()[part], y.ravel()[part]], -1))[0]
+            weight = np.exp(-(np.maximum(distance, 0) / size)**2)
+            stream.ravel()[part] -= weight * (uniform.ravel()[part] - u * center[1] + v * center[0])
+            inside.ravel()[part] |= distance <= 0
+    fields = np.gradient(stream, axes[1], axis=1), -np.gradient(stream, axes[0], axis=0)
+    return [np.where(inside, 0., field) for field in fields]
+
+
 class ImmersedWalls:
     """Points of the grid that describe the immersed walls, and their coefficients.
 
@@ -539,6 +566,8 @@ class ImmersedWalls:
             for step in range(1, 6):
                 for sign in (-1, 1):
                     used |= np.roll(near & (width >= step), sign * step, axis=axis)
+        if cfg.sol.vsc:                     # Cross derivatives
+            used |= binary_dilation(fluid, np.ones((3, 3)))
         ghosts = np.flatnonzero(used & ~fluid)
         solid = np.flatnonzero(~used & ~fluid)
 
@@ -559,6 +588,12 @@ class ImmersedWalls:
         entropy /= entropy.sum(1)[:, None]
         self.arrays = {'near': np.flatnonzero(near), 'hx': widths[0][near], 'hy': widths[1][near], 'ghosts': ghosts, 'support': support, 'solid': solid,
                        'wn': weights[0], 'wt': weights[1], 'wb': weights[2], 'wp': weights[3], 'ws': entropy, 'geometry': geometry}
+        if cfg.sol.vsc:
+            gap = distance_transform_cdt(fluid, 'chessboard')
+            around = fluid & (gap <= VISCOUS)
+            # No slip: the tangential velocity is zero at the wall too
+            self.arrays |= {'wt': weights[0].copy(), 'wb': np.zeros_like(entropy), 'viscous': np.flatnonzero(around),
+                            'vx': widths[0][around], 'vy': widths[1][around], 'vc': np.minimum(gap, 4)[around]}
 
     def _normalize(self, contour, axes):
         """Contour in grid steps: the point (i, j) of the grid is at (i, j)."""

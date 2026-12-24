@@ -4,8 +4,8 @@ Immersed walls
 
 .. note::
 
-   Fixed and moving obstacles are available in nsfds3, in two dimensions and without viscosity: see `Use in nsfds3`_ and `Moving obstacles`_. The study that follows
-   was made with a separate program.
+   Fixed and moving obstacles are available in nsfds3, in two dimensions, with or without viscosity: see `Use in nsfds3`_, `Viscosity`_
+   and `Moving obstacles`_. The study that follows was made with a separate program, without viscosity.
 
 The aim is to place in a cartesian grid an object whose surface does not coincide with the grid points, then to let it move. In such *immersed boundary*
 methods, the grid ignores the object, and the equations are modified in its neighbourhood instead [1]_ [2]_.
@@ -63,10 +63,10 @@ Obstacles are described in the section `[geometry]`, in degrees, and in meters f
 **Conditions**, checked before the calculation:
 
 - cartesian grid in 2d, with the same constant step along x and y around the obstacles;
-- `viscous fluxes = False`, and the selective filter;
-- 11 points at least between an obstacle and the sides of the domain, the absorbing zones or another obstacle;
+- the selective filter;
+- 11 points at least between two obstacles, and between an obstacle and the sides of the domain or the absorbing zones (16 with viscosity);
 - obstacles at least 5 points thick;
-- no `wall losses`, `les`, `relaxation`, `medium = water`, `[flow]`, `[jet]` nor `[atmosphere]`.
+- no `wall losses`, `les`, `relaxation`, `medium = water`, `[jet]` nor `[atmosphere]`, and `[flow]` with viscosity only.
 
 **What the solver does.** The kernels are the same as without obstacle. Points close to the walls are then computed again with narrower schemes, and the points
 beyond the walls are filled. As the obstacles do not move, the coefficients are computed only once. The shock capture ignores the points close to the walls.
@@ -121,6 +121,94 @@ The error is divided by 6 to 9 when the step is halved from 22 to 44 points for 
 
 **Cost.** The additional time depends on the length of the walls, not on the size of the grid. For the five obstacles of the example (520 x 320 points), an
 iteration takes 20 % longer on one core. On 4 cores, 23 to 50 % were measured, on a computer busy with other calculations: this value is not accurate.
+
+
+.. _viscous_walls:
+
+Viscosity
+=========
+
+With `viscous fluxes = True`, the fluid sticks to the obstacles, and is driven by those that move. Their walls are adiabatic, or at the temperature of the fluid at rest with `isothermal walls = True`::
+
+   [solver]
+   viscous fluxes = True
+   selective filter low-dissipation = True      # Advised for thin boundary layers
+
+**What the solver does.** Beyond the walls, both components of the velocity are extrapolated so that they are zero at the wall, and the density follows from the
+temperature, whose slope or difference with the temperature at rest is zero. The usual kernels derive twice to obtain the viscous terms, and would go through the obstacle:
+up to 10 points from the walls, these terms are computed with compact second derivatives instead, whose half width goes from 2 to 5 points.
+
+**The selective filter limits the accuracy.** Close to the walls its schemes are narrower, thus more dissipative, and it smooths thin boundary layers. With
+`selective filter low-dissipation = True`, its strength is divided by 10 there. It must not be removed: a calculation without any filter close to the walls diverged. The strength
+is not reduced if the time step is too large for the viscosity, which only occurs for very viscous fluids (:math:`c_0 \Delta x / \nu` below about 15).
+
+**Accuracy.** The thickness of the boundary layer is :math:`\delta = \sqrt{\nu / \pi f}`, and :math:`\lambda` is the wavelength. In air, :math:`\lambda / \delta` is about
+5,000 at 1 kHz.
+
+- Cylinder that vibrates, with :math:`\lambda / \delta = 60` and 3 points per :math:`\delta`, against the exact solution of the linear equations. The error is 1.8 % on the
+  velocity in the boundary layer, 1.8 % (adiabatic) and 1.4 % (isothermal) on the temperature, and 0.5 % on the radiated sound.
+- Wall that slides, with :math:`\lambda / \delta = 5000` and 10 points per :math:`\delta`. The immersed wall is that of a cylinder that turns, and the usual one follows the grid:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Selective filter
+     - Immersed wall
+     - Usual wall of nsfds3
+   * - Default
+     - 6.2 %
+     - 19.4 %
+   * - `low-dissipation`
+     - 2.9 %
+     - 2.3 %
+
+- Flow around a cylinder, at a Reynolds number of 100 and a Mach number of 0.2, with `low-dissipation`:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Points per diameter
+     - 12
+     - 20
+     - Usual values
+   * - Strouhal number
+     - 0.163
+     - 0.167
+     - 0.164 to 0.165
+   * - Drag coefficient
+     - 1.44
+     - 1.40
+     - about 1.33
+   * - Lift coefficient
+     - ± 0.39
+     - ± 0.35
+     - about ± 0.33
+
+The drag decreases when the grid is refined, and when the domain is larger: 1.42 instead of 1.44 for a domain that is 40 diameters wide instead of 20.
+
+The last two tests were made with a prototype, whose method is the same. The noise decreased in 14 calculations around various shapes, with sharp corners too, from very viscous to
+almost inviscid fluids.
+
+**Uniform flow.** The option `velocity` of the section `[flow]` can be used with viscosity. The initial flow goes around the obstacles, and is at rest on their walls: a uniform flow that is
+suddenly stopped would make a strong wave. The example *Wake of an inclined ellipse* of the page :doc:`classical_flows` uses it.
+
+**Cost.** For 5 circles of 40 points of diameter in 512 x 512 points, an iteration takes 8 to 12 % longer on one core, and 16 % on 4 cores.
+If they move, it is 69 % on one core, and twice as long on 4 cores, mostly because the points close to the walls and their coefficients are computed again at each stage.
+
+**Moving obstacles.** Both can be combined. The energy that is conducted, or given by the viscous stresses, is left out of the balance described in
+`Conservation of mass and energy`_. The accuracy is that of the fixed obstacles:
+
+- cylinder that vibrates by 0.02 grid step, as above with `low-dissipation`: 1.9 % on the velocity, 1.5 % on the temperature, 0.4 % on the radiated sound;
+- cylinder that turns back and forth, with :math:`\lambda / \delta = 1000` and 5 points per :math:`\delta`: 1.4 % on the velocity, 3.5 % with the default filter;
+- cylinder that crosses a fluid at rest, at a Reynolds number of 40 and with 12 points per diameter: its drag coefficient is 1.80 after 5 diameters, instead of 1.81 for the same
+  cylinder, fixed in a flow. The instantaneous force fluctuates by 9 % when the walls pass from one point to the next, partly because of the way it is measured.
+
+The example *Flapping wing* of the page :doc:`classical_flows` combines motion, viscosity and flow.
+
+**Sharp corners that move.** If the grid is too coarse for the viscosity, a hot spot grows slowly at the sharp corners of moving obstacles: 2.5 % of the temperature at rest after
+11,000 iterations and 17 % after 22,500, for :math:`c_0 \Delta x / \nu = 50000`. It is stable at 290, and with rounded corners: use `rounding`. For the same reason, the density
+beyond adiabatic walls is given by the temperature only if :math:`c_0 \Delta x / \nu < 300`, that is for steps smaller than about 10 µm in air. The error on the temperature is
+larger otherwise: 2.7 % instead of 0.3 % for a hot ring that diffuses around a cylinder.
 
 
 .. _moving_walls:
@@ -462,7 +550,7 @@ Limits
 - **The motion is imposed**: the forces of the fluid do not move the object.
 - **Mass and energy are conserved on average only**: a small error remains at each instant. No condition is imposed on the momentum given to the object.
 - The box of the balance must not contain a source, an absorbing zone or another object.
-- **Not tested yet**: thin objects, viscosity, strong waves around a curved wall, three dimensions.
+- **Not tested yet**: thin objects, strong waves around a curved wall, three dimensions.
 - **Thickness**: two layers of ghost points are needed inside the object along each direction of the grid.
 
 

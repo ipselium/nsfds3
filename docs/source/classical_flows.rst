@@ -182,6 +182,37 @@ Configuration: :download:`vortex_street.conf <examples/flows/vortex_street.conf>
 
    <video src="_static/vortex_street.mp4" width="100%" controls loop muted></video>
 
+Wake of an inclined ellipse
+===========================
+
+This ellipse does not follow the grid: it is described by the option `immersed` (see :doc:`immersed_walls`). Its length is 60 points, and the Reynolds number based on it is 380.
+The flow separates from the upper side, and vortices are shed alternately. The movie shows the vorticity::
+
+   nsfds3 solve -c inclined_ellipse.conf
+   nsfds3 make movie wz -c inclined_ellipse.conf
+
+Configuration: :download:`inclined_ellipse.conf <examples/flows/inclined_ellipse.conf>`
+
+.. raw:: html
+
+   <video src="_static/inclined_ellipse.mp4" width="100%" controls loop muted></video>
+
+Flapping wing
+=============
+
+An elliptic wing moves up and down in a uniform flow (key `motion` of the option `immersed`, see :ref:`Moving obstacles <moving_walls>`). The Reynolds number based on its length is 220,
+the Mach number 0.2, and the Strouhal number based on the total amplitude of the motion is 0.3. The vortices are reversed compared to those of a fixed body: the positive ones are above
+the negative ones, as in the jet of a wing that pushes itself forward. The movie shows the vorticity::
+
+   nsfds3 solve -c flapping_wing.conf
+   nsfds3 make movie wz -c flapping_wing.conf
+
+Configuration: :download:`flapping_wing.conf <examples/flows/flapping_wing.conf>`
+
+.. raw:: html
+
+   <video src="_static/flapping_wing.mp4" width="100%" controls loop muted></video>
+
 References
 ==========
 

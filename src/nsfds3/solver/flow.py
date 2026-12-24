@@ -26,6 +26,7 @@ Flows described in the configuration file: uniform flow, driving force, moving w
 import numpy as np
 
 from nsfds3.cpgrid import utils as cputils
+from nsfds3.solver.immersed import flow_around
 from nsfds3.utils import misc
 
 SIDES = ('left', 'right', 'front', 'back', 'bottom', 'top')
@@ -124,6 +125,8 @@ class Flow:
                 raise ValueError(f'{self.initial} must return {", ".join(names)}')
         else:
             values = self.velocity or ()
+            if self.velocity and cfg.geo.immersed:
+                values = flow_around(cfg, msh, self.velocity)
         return {name: np.array(np.broadcast_to(np.asarray(value, dtype=float), msh.shape)) for name, value in zip(names, values)}
 
 
@@ -140,15 +143,17 @@ class Driver:
         Solver
     dt: float
         Time step
+    immersed: ImmersedWalls, optional
+        Obstacles that do not coincide with the grid
     """
 
-    def __init__(self, flow, msh, csolver, dt):
+    def __init__(self, flow, msh, csolver, dt, immersed=None):
         self.flow, self.dt = flow, dt
         names = ('r', 're', 'ru', 'rv', 'rw')[:2 + msh.ndim]
         self.r, self.re, *self.momentum = [np.asarray(getattr(csolver, name)) for name in names]
 
         # The fluid only: nothing must move inside the obstacles
-        self.fluid = 1.
+        self.fluid, self.immersed = 1., immersed
         if flow.acceleration and len(msh.obstacles):
             self.fluid = np.ones(msh.shape)
             for obs in msh.obstacles:
@@ -175,11 +180,12 @@ class Driver:
         if not self.flow.acceleration:
             return
         phase = np.cos(2 * np.pi * self.flow.acceleration_frequency * (it - 0.5) * self.dt)
-        mass = self.r * self.fluid
+        fluid = self.fluid * self.immersed.fluid if self.immersed else self.fluid        # These obstacles can move
+        mass = self.r * fluid
         for momentum, acceleration in zip(self.momentum, self.flow.acceleration):
             if acceleration:
                 impulse = acceleration * phase * self.dt
-                self.re += impulse * (momentum * self.fluid + impulse / 2 * mass)
+                self.re += impulse * (momentum * fluid + impulse / 2 * mass)
                 momentum += impulse * mass
 
     def move_walls(self, it):

@@ -154,7 +154,7 @@ class FDTD:
         self.atmosphere = AtmosphereDriver(cfg, msh, self.csolver, self.ics.has_old_fields) if cfg.atmosphere else None
         self.immersed = self._init_immersed()
         self.moving = self.immersed if cfg.geo.immersed.moving else None
-        self.driver = Driver(cfg.flow, msh, self.csolver, cfg.dt)
+        self.driver = Driver(cfg.flow, msh, self.csolver, cfg.dt, self.immersed)
         self.walls = Walls(cfg, msh, self.csolver) if cfg.sol.losses or cfg.impedance else None
         self.jet = JetDriver(cfg, msh, self.csolver) if cfg.jet else None
         self.budget = Budget(cfg, msh, self.csolver) if cfg.sol.les else None
@@ -274,7 +274,7 @@ class FDTD:
         """
         if self.quiet or not self.cfg.sol.vsc or not self.cfg.sol.nt or self.cfg.atmosphere:
             return
-        step = self._wall_step()
+        step = max(self._wall_step(), min(self.msh.steps) if self.cfg.geo.immersed else 0)
         delta = numpy.sqrt(self.cfg.tp.mu / self.cfg.tp.rho0 / (numpy.pi * self.cfg.frequencies[0]))
         if step > delta:
             print('[bold bright_magenta]Warning : grid is too coarse to describe the viscous boundary layers '

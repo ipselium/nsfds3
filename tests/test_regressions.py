@@ -2905,22 +2905,188 @@ class ImmersedObstacles(unittest.TestCase):
     def test_errors(self):
         circle = "immersed={'circle': 0.1, 'center': (%s, 0.)}\n"
         for message, kwargs in (('right side of the domain', dict(immersed=circle % 0.35)), ('right side of the domain', dict(immersed=circle % 0.6)), ('absorbing', dict(immersed=circle % 0.2, bc='AAAA', geometry='bz stretch factor=2\n')),
-                                ('of the grid', dict(immersed=circle % 0., geometry='obstacles=[((65, 40), (5, 5))]\n')), ('viscous', dict(solver='VSC')),
+                                ('of the grid', dict(immersed=circle % 0., geometry='obstacles=[((65, 40), (5, 5))]\n')),
                                 ('thick', dict(immersed="immersed={'polygon': ((-0.2, 0), (0.2, 0), (0.2, 0.03), (-0.2, 0.03))}\n")),
                                 ('two obstacles', dict(immersed="immersed=[{'circle': 0.05}, {'circle': 0.05, 'center': (0.15, 0.)}]\n")),
                                 ('kind|one of', dict(immersed="immersed={'square': 1.}\n")), ('positive', dict(immersed="immersed={'circle': -1.}\n")),
                                 ('rounding', dict(immersed="immersed={'polygon': ((0, 0), (0.2, 0), (0.2, 0.2)), 'rounding': 0.2}\n")),
                                 ('probes', dict(extra='[probes]\nlocations=((50, 45), )\n')), ('flow', dict(extra='[flow]\nvelocity=(10., 0.)\n')), ('2d', dict(shape=(50, 50, 50), bc='WWWWWW'))):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
-                if kwargs.get('solver') == 'VSC':
-                    make_cfg(f'[geometry]\nshape=(100, 90)\nsteps=(0.01, 0.01)\norigin=(50, 45)\nbc=WWWW\n{self.CIRCLE}')
-                elif 'geometry' in kwargs and 'stretch' in kwargs['geometry']:
+                if 'geometry' in kwargs and 'stretch' in kwargs['geometry']:
                     cfg = make_cfg(f'[geometry]\nshape=(100, 90)\nsteps=(0.01, 0.01)\norigin=(50, 45)\nbc=AAAA\n{kwargs["immersed"]}[solver]\nviscous fluxes=False\n')
                     FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
                 elif 'shape' in kwargs:
                     make_cfg(f'[geometry]\nshape=(50, 50, 50)\nsteps=(0.01, 0.01, 0.01)\nbc=WWWWWW\n{self.CIRCLE}[solver]\nviscous fluxes=False\n')
                 else:
                     self.fdtd(run=False, **kwargs)
+
+
+class ViscousImmersedObstacles(unittest.TestCase):
+    """Option `immersed` with viscosity: no slip along the walls, which are adiabatic or isothermal."""
+
+    CIRCLE = "{'circle': 12.3e-6, 'center': (0.23e-6, 0.41e-6)}"
+
+    def fdtd(self, immersed=CIRCLE, shape=(90, 91), bc='WWWW', geometry='', solver='', extra='', nt=100, directory=None, resume=False, run=False):
+        cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps=(1e-6, 1e-6)\norigin={tuple(s // 2 for s in shape)}\nbc={bc}\nbz grid points=20\nimmersed={immersed}\n{geometry}'
+                       f'[solver]\nnt={nt}\nns={nt}\nshock capture=False\nresume={resume}\n{solver}[sources]\non=False\n{extra}', directory)
+        fdtd = FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
+        if run:
+            fdtd.run()
+        return fdtd
+
+    @staticmethod
+    def diffusion(r, start, diffusivity, duration, rotation=False, slope=False):
+        """Diffusion around a cylinder of radius r[0], where the field or its slope is zero (scheme of Crank and Nicolson)."""
+        h, dt, n = r[1] - r[0], duration / 400, len(r)
+        a = np.diag(-2 / h**2 - rotation / r**2) + np.diag(1 / h**2 + 0.5 / h / r[:-1], 1) + np.diag(1 / h**2 - 0.5 / h / r[1:], -1)
+        a[0] = a[-1] = 0
+        if slope:
+            a[0, :2] = -2 / h**2, 2 / h**2
+        else:
+            start = np.append(0, start[1:])
+        step = np.linalg.solve(np.eye(n) - diffusivity * dt / 2 * a, np.eye(n) + diffusivity * dt / 2 * a)
+        return np.linalg.matrix_power(step, 400) @ start
+
+    def polar(self, fdtd):
+        x, y = np.meshgrid(fdtd.msh.x - 0.23e-6, fdtd.msh.y - 0.41e-6, indexing='ij')
+        return x, y, np.maximum(np.hypot(x, y), 12.3e-6)
+
+    def error(self, field, solution, r, radius, fluid):
+        zone, exact = fluid & (r < 27e-6), np.interp(r, radius, solution)
+        return np.linalg.norm((field - exact)[zone]) / np.linalg.norm(exact[zone])
+
+    def advance(self, fdtd, nt):
+        for it in range(1, nt + 1):
+            fdtd.cfg.sol.it = it
+            fdtd._eulerian_fluxes()
+            fdtd._viscous_fluxes()
+            fdtd._selective_filter()
+
+    def test_rotation(self):
+        """Fluid that turns around a cylinder, and is slowed by it. The low dissipation filter is more accurate."""
+        errors, radius = [], np.linspace(12.3e-6, 42e-6, 400)
+        for low in (False, True):
+            fdtd = self.fdtd(solver=f'selective filter low-dissipation={low}\n')
+            c, tp, (x, y, r) = fdtd.csolver, fdtd.cfg.tp, self.polar(fdtd)
+
+            def start(r):
+                return np.sin(np.pi * np.clip((r - 12.3e-6) / 10e-6, 0, 1))**2 * (r > 12.3e-6)
+
+            c_r = np.asarray(c.r)
+            np.asarray(c.ru)[:], np.asarray(c.rv)[:] = -c_r * start(r) * y / r, c_r * start(r) * x / r
+            np.asarray(c.re)[:] += c_r * start(r)**2 / 2
+            self.advance(fdtd, 1000)
+            speed = (np.asarray(c.rv) * x - np.asarray(c.ru) * y) / r / np.asarray(c.r)
+            solution = self.diffusion(radius, start(radius), tp.mu / tp.rho0, 1000 * fdtd.cfg.dt, rotation=True)
+            errors.append(self.error(speed, solution, r, radius, fdtd.immersed.fluid))
+        self.assertLess(errors[0], 0.02)
+        self.assertLess(errors[1], errors[0])
+
+    def test_heat(self):
+        """Hot ring around a cylinder whose wall is adiabatic, or isothermal. The domain is open: the pressure is constant."""
+        radius = np.linspace(12.3e-6, 42e-6, 400)
+        for isothermal in (False, True):
+            with self.subTest(isothermal=isothermal):
+                fdtd = self.fdtd(shape=(116, 117), bc='AAAA', solver=f'isothermal walls={isothermal}\nselective filter low-dissipation=True\n')
+                c, tp, (x, y, r) = fdtd.csolver, fdtd.cfg.tp, self.polar(fdtd)
+
+                def start(r):
+                    return 1e-3 * np.sin(np.pi * np.clip((r - 12.3e-6) / 12e-6, 0, 1))**2
+
+                np.asarray(c.r)[:] = tp.rho0 / (1 + start(r))
+                self.advance(fdtd, 1000)
+                heat = np.asarray(c.p) / np.asarray(c.r) * tp.rho0 / tp.p0 - 1
+                solution = self.diffusion(radius, start(radius), tp.mu / tp.rho0 / tp.prandtl, 1000 * fdtd.cfg.dt, slope=not isothermal)
+                self.assertLess(self.error(heat, solution, r, radius, fdtd.immersed.fluid), 0.02)
+
+    def test_nothing_happens(self):
+        """Without sources, the fluid remains at rest around all the shapes."""
+        for shape in ("{'ellipse': (16e-6, 8e-6), 'angle': 20.}", "{'polygon': ((-12e-6, -12e-6), (12e-6, -12e-6), (12e-6, 0.0), (0.0, 0.0), (0.0, 12e-6), (-12e-6, 12e-6))}"):
+            for isothermal in (False, True):
+                with self.subTest(shape=shape, isothermal=isothermal):
+                    fdtd = self.fdtd(shape, solver=f'isothermal walls={isothermal}\n', nt=200, run=True)
+                    self.assertLess(abs(np.asarray(fdtd.csolver.p) - fdtd.cfg.tp.p0).max(), 1e-5)
+
+    def test_flow(self):
+        """Uniform flow: it starts without divergence, at rest on the walls, and the drag has the right order of magnitude."""
+        fdtd = self.fdtd("{'circle': 8e-6, 'center': (0.23e-6, 0.41e-6)}", (161, 141), 'AAAA', extra='[flow]\nvelocity=(34., 0.)\n')
+        c, fluid = fdtd.csolver, fdtd.immersed.fluid
+        u, v = np.asarray(c.ru) / np.asarray(c.r), np.asarray(c.rv) / np.asarray(c.r)
+        x, y = np.meshgrid(fdtd.msh.x - 0.23e-6, fdtd.msh.y - 0.41e-6, indexing='ij')
+        r = np.hypot(x, y)
+        inside = np.zeros_like(fluid)
+        inside[30:-30, 30:-30] = True
+        self.assertLess(abs(np.hypot(u, v)[fluid & (r < 8.7e-6)]).max(), 12)
+        np.testing.assert_allclose(u[[0, -1]], 34., rtol=0.02)
+        divergence = np.gradient(u, axis=0) + np.gradient(v, axis=1)
+        self.assertLess(abs(divergence[inside & (r > 11e-6)]).max(), 0.02 * 34)
+        self.advance(fdtd, 4000)
+        r_, u, v, p = np.asarray(c.r), np.asarray(c.ru) / np.asarray(c.r), np.asarray(c.rv) / np.asarray(c.r), np.asarray(c.p) - fdtd.cfg.tp.p0
+        (ux, uy), (vx, vy), mu = np.gradient(u, 1e-6), np.gradient(v, 1e-6), fdtd.cfg.tp.mu
+        fx, fy = r_ * u * u + p - mu * (2 * ux - (ux + vy) * 2 / 3), r_ * u * v - mu * (uy + vx)
+        i, j = slice(64, 97), slice(54, 87)
+        drag = -(fx[96, j].sum() - fx[64, j].sum() + fy[i, 86].sum() - fy[i, 54].sum()) * 1e-6
+        # Reynolds number of 36: about 1.6 in an infinite domain, more in this small one
+        self.assertTrue(1.5 < drag / (0.5 * fdtd.cfg.tp.rho0 * 34**2 * 16e-6) < 2.3)
+
+    def test_almost_fixed(self):
+        """An imperceptible motion does not change anything."""
+        fields = []
+        for motion in ('', ", 'motion': {'velocity': (1e-9, 0.), 'start': 1e-3}"):
+            fdtd = self.fdtd(f"{{'ellipse': (16e-6, 8e-6), 'angle': 20., 'center': (0.23e-6, 0.41e-6){motion}}}")
+            x, y = np.meshgrid(np.arange(90), np.arange(91), indexing='ij')
+            np.asarray(fdtd.csolver.re)[:] += 100 * np.exp(-((x - 45)**2 + (y - 62)**2) / 9)
+            np.asarray(fdtd.csolver.ru)[:] += 0.1 * np.exp(-((x - 45)**2 + (y - 28)**2) / 9)
+            self.advance(fdtd, 200)
+            fields.append((fdtd.immersed.fluid, np.asarray(fdtd.csolver.p) - fdtd.cfg.tp.p0, np.asarray(fdtd.csolver.ru)))
+        fluid = fields[0][0]
+        np.testing.assert_array_equal(fluid, fields[1][0])
+        for a, b in zip(fields[0][1:], fields[1][1:]):
+            self.assertLess(np.linalg.norm((a - b)[fluid]) / np.linalg.norm(a[fluid]), 5e-3)
+
+    def test_turning_cylinder(self):
+        """Cylinder that begins to turn, against the solution in one dimension. The fluid is driven by viscosity only."""
+        body = self.CIRCLE[:-1] + ", 'motion': {'rotation': 5e6, 'start': 6e-7}}"
+        fdtd = self.fdtd(body, solver='selective filter low-dissipation=True\n')
+        c, tp, (x, y, r), nt = fdtd.csolver, fdtd.cfg.tp, self.polar(fdtd), 1000
+        self.advance(fdtd, nt)
+        dt, radius = nt * fdtd.cfg.dt / 400, np.linspace(12.3e-6, 42e-6, 400)
+        speed = 12.3e-6 * fdtd.cfg.geo.immersed.shapes[0].pose(np.arange(401) * dt, fdtd.cfg.dt)[1, 2]
+        h, u = radius[1] - radius[0], np.zeros(400)
+        a = np.diag(-2 / h**2 - 1 / radius**2) + np.diag(1 / h**2 + 0.5 / h / radius[:-1], 1) + np.diag(1 / h**2 - 0.5 / h / radius[1:], -1)
+        a[0] = a[-1] = 0
+        a *= tp.mu / tp.rho0 * dt / 2
+        inverse = np.linalg.inv(np.eye(400) - a)
+        for v in speed[1:]:
+            u = u + a @ u
+            u[0] = v
+            u = inverse @ u
+        fluid = (np.asarray(c.rv) * x - np.asarray(c.ru) * y) / r / np.asarray(c.r)
+        self.assertGreater(speed[-1], 0.9)
+        self.assertLess(self.error(fluid, u, r, radius, fdtd.immersed.fluid), 0.03)
+
+    def test_resume_motion(self):
+        body = "{'ellipse': (16e-6, 8e-6), 'motion': {'amplitude': (1e-6, 0.), 'swing': 5., 'frequency': 2e6}}"
+        whole = self.fdtd(body, nt=60, run=True)
+        with tempfile.TemporaryDirectory() as directory:
+            self.fdtd(body, nt=30, directory=directory, run=True)
+            second = self.fdtd(body, nt=60, directory=directory, resume=True, run=True)
+        np.testing.assert_allclose(second.csolver.p, whole.csolver.p, rtol=1e-12)
+
+    def test_resume(self):
+        flow = '[flow]\nvelocity=(34., 0.)\n'
+        whole = self.fdtd(shape=(120, 110), extra=flow, bc='AAAA', nt=60, run=True)
+        with tempfile.TemporaryDirectory() as directory:
+            self.fdtd(shape=(120, 110), extra=flow, bc='AAAA', nt=30, directory=directory, run=True)
+            second = self.fdtd(shape=(120, 110), extra=flow, bc='AAAA', nt=60, directory=directory, resume=True, run=True)
+        np.testing.assert_allclose(second.csolver.p, whole.csolver.p, rtol=1e-12)
+
+    def test_margin(self):
+        """Viscous terms need more points between an obstacle and the sides."""
+        close = "{'circle': 12e-6, 'center': (19e-6, 0.)}"
+        self.fdtd(close, solver='viscous fluxes=False\n')
+        with self.assertRaisesRegex(ValueError, '16 grid steps'):
+            self.fdtd(close)
 
 
 class MovingObstacles(unittest.TestCase):

@@ -15,7 +15,8 @@ Changes
 - New options stretch (geometry) and explosion (evolution of the sources). New view phi.
 - New option medium = water: propagation in water, with the equation of Tait.
 - New option obstacles: obstacles can be described in the configuration file, without python file.
-- New option immersed: curved or inclined obstacles that do not follow the grid (2d, without viscosity). Needs libfds > 1.2.1.
+- New option immersed: curved or inclined obstacles that do not follow the grid (2d),
+  fixed or moving, with or without viscosity. Needs libfds > 1.2.1.
 - New option -s (--slices) for show frame and make movie: planes to show in 3d.
 - GridError gives the kind and the location of the problem.
 

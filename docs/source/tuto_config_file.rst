@@ -392,7 +392,7 @@ of the function `name` described below, if any. Wall sources need a python funct
 Curved or inclined obstacles
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-In 2d and without viscosity, rigid obstacles do not have to follow the grid. They are described in meters, from the point `origin` of the grid::
+In 2d, rigid obstacles do not have to follow the grid. They are described in meters, from the point `origin` of the grid::
 
    [geometry]
    immersed = [
