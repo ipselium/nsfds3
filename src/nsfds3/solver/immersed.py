@@ -30,6 +30,8 @@ HOLLOW = 6          # Hollows of a smaller radius are treated as inner corners: 
 CORNER = 4          # Size of the zone around inner corners where the fluid is at rest beyond the wall
 THICKNESS = 5       # Smallest thickness of an obstacle
 FAR = 14            # Same as MARGIN between a moving obstacle and everything but the other immersed ones: mass is balanced up to 8 points from it
+ADVISED = 20        # Points per wavelength, for an accurate reflection
+ADVISED_TURNING = 40    # The sound of an obstacle that turns only comes from its ends
 FASTEST = 0.5       # Largest Mach number of the walls
 TABLE = 11          # Distance up to which the closest segment of a moving wall is tabulated
 STAGES = np.array([0, 0.1179799016288171, 0.1846469664944847, 0.24662360430958788, 0.3318395427356208, 0.5, 1.])     # Runge-Kutta algorithm of libfds
@@ -318,10 +320,12 @@ class Problem:
         Numbers of the obstacles, from 0
     time: float or None
         First time at which it occurs, in s
+    values: dict
+        Numbers and names of the message, for the programs that write it in another way
     """
 
-    def __init__(self, kind, message, shapes=(), time=None):
-        self.kind, self.message, self.shapes, self.time = kind, message, tuple(shapes), time
+    def __init__(self, kind, message, shapes=(), time=None, values=None):
+        self.kind, self.message, self.shapes, self.time, self.values = kind, message, tuple(shapes), time, values or {}
 
     def __str__(self):
         return self.message
@@ -368,8 +372,9 @@ class Placement:
         if self.problems:
             raise PlacementError('immersed: ' + '\n          '.join(map(str, self.problems)))
 
-    def _add(self, kind, message, *shapes, time=None):
-        self.problems.append(Problem(kind, message, shapes, time))
+    def _add(self, kind, message, *shapes, time=None, **values):
+        values = {k: v if isinstance(v, str) else float(v) for k, v in values.items()}
+        self.problems.append(Problem(kind, message, shapes, None if time is None else float(time), values))
 
     def _name(self, n):
         return f'obstacle {n + 1} ({self.shapes[n].kind})' if len(self.shapes) > 1 else f'the {self.shapes[n].kind}'
@@ -397,6 +402,11 @@ class Placement:
             c, s = np.cos(path[2])[:, None], np.sin(path[2])[:, None]
             self.points.append(np.stack([path[0][:, None] + c * x - s * y, path[1][:, None] + s * x + c * y], -1))
 
+    @property
+    def advised(self):
+        """Advised number of points per wavelength."""
+        return ADVISED_TURNING if any(self.turns) else ADVISED
+
     def _margin(self, n):
         return FAR if self.shapes[n].motion else MARGIN
 
@@ -404,7 +414,7 @@ class Placement:
         """Thickness, distance between the faces, velocity, and corners."""
         name = self._name(n)
         if self.speeds[n] > FASTEST * self.c0:
-            self._add('speed', f'{name} moves at Mach {self.speeds[n] / self.c0:.2f}. It must be lower than {FASTEST}', n)
+            self._add('speed', f'{name} moves at Mach {self.speeds[n] / self.c0:.2f}. It must be lower than {FASTEST}', n, mach=self.speeds[n] / self.c0, needed=FASTEST)
         if shape.kind == 'polygon' and not shape.rounding and self.turns[n]:
             self._add('corners', f'{name} turns, and its sharp corners are not accurate. Use `rounding`', n)
         contour = shape.local_contour(STEP * self.step)
@@ -415,9 +425,9 @@ class Placement:
         way, size = (gap * normal[pairs[:, 0]]).sum(1), np.hypot(*gap.T)
         thickness, hole = size[way < 0].min(initial=np.inf), size[way > 0].min(initial=np.inf)
         if thickness < THICKNESS * self.step:
-            self._add('thickness', f'{name} is {thickness:.3g} m thick: at least {THICKNESS} grid steps are needed. Refine the grid (steps of {thickness / THICKNESS:.2g} m), or make it thicker', n)
+            self._add('thickness', f'{name} is {thickness:.3g} m thick: at least {THICKNESS} grid steps are needed. Refine the grid (steps of {thickness / THICKNESS:.2g} m), or make it thicker', n, found=thickness, needed=THICKNESS, step=thickness / THICKNESS)
         if hole < MARGIN * self.step:
-            self._add('faces', f'two faces of {name} are {hole:.3g} m from each other: at least {MARGIN} grid steps are needed. Refine the grid (steps of {hole / MARGIN:.2g} m)', n)
+            self._add('faces', f'two faces of {name} are {hole:.3g} m from each other: at least {MARGIN} grid steps are needed. Refine the grid (steps of {hole / MARGIN:.2g} m)', n, found=hole, needed=MARGIN, step=hole / MARGIN)
 
     def _check_sides(self, n, shape, msh, bc):
         """Distance to the sides of the domain and to the absorbing zones."""
@@ -425,17 +435,19 @@ class Placement:
         for i, axis in enumerate((np.asarray(msh.x), np.asarray(msh.y))):
             part = regular_part(axis, self.step, points[0, :, i].mean())
             if part is None:
-                self._add('side', 'the grid must be regular around the obstacles', n)
+                self._add('side', 'the grid must be regular around the obstacles', n, zone='irregular')
                 return
             for k, (end, sign) in enumerate(zip(part, (1, -1))):
                 missing = margin * self.step - ((points[..., i] - axis[end]) * sign).min(1)
                 if missing.max() > 1e-6 * self.step:
                     first = int((missing > 1e-6 * self.step).argmax())
                     # Beyond the end of the regular part, steps grow: absorbing zone, or option `stretch`
-                    side = f'the {self.SIDES[i][k]} side of the domain' if end in (0, len(axis) - 1) else \
-                           f'the absorbing zone of the {self.SIDES[i][k]} side' if bc[2 * i + k] == 'A' else f'the stretched part of the grid on the {self.SIDES[i][k]} side'
+                    zone = 'side' if end in (0, len(axis) - 1) else 'absorbing' if bc[2 * i + k] == 'A' else 'stretched'
+                    side = {'side': 'the {} side of the domain', 'absorbing': 'the absorbing zone of the {} side',
+                            'stretched': 'the stretched part of the grid on the {} side'}[zone].format(self.SIDES[i][k])
                     self._add('side', f'{self._name(n)} is too close to {side}{self._when(first)}: it lacks {missing.max():.2g} m '
-                              f'({margin} grid steps are needed, {margin * self.step:.3g} m)', n, time=self.times[first])
+                              f'({margin} grid steps are needed, {margin * self.step:.3g} m)', n, time=self.times[first],
+                              zone=zone, side=self.SIDES[i][k], missing=missing.max(), needed=margin * self.step)
 
     def _check_boxes(self, n, shape, msh):
         """Distance to the obstacles that follow the grid."""
@@ -445,18 +457,23 @@ class Placement:
             close = np.logical_and.reduce([(axes[i][first] <= high[:, i] + margin) & (axes[i][last] >= low[:, i] - margin) for i, (first, last) in enumerate(obstacle.cn)])
             if close.any():
                 first = int(close.argmax())
-                self._add('grid', f'{self._name(n)} is too close to the obstacle {m} of the grid{self._when(first)}: {margin:.3g} m are needed ({self._margin(n)} grid steps)', n, time=self.times[first])
+                self._add('grid', f'{self._name(n)} is too close to the obstacle {m} of the grid{self._when(first)}: {margin:.3g} m are needed ({self._margin(n)} grid steps)', n, time=self.times[first], obstacle=m, needed=margin)
 
     def _check_pair(self, a, b):
         """Distance between two immersed obstacles."""
         needed = (MARGIN + bool(self.shapes[a].motion or self.shapes[b].motion)) * self.step
-        still = not (self.shapes[a].motion or self.shapes[b].motion)
-        gaps = np.array([cKDTree(self.points[a][k]).query(self.points[b][k])[0].min() for k in range(1 if still else len(self.times))])
+        # Contours are only compared when the circles around them are close enough
+        moving = self.shapes[a].motion or self.shapes[b].motion
+        circles = [(p := self.paths[n][:2, :None if moving else 1].T, np.sqrt(((self.points[n][0] - p[0])**2).sum(-1).max())) for n in (a, b)]
+        gaps = np.hypot(*(circles[0][0] - circles[1][0]).T) - circles[0][1] - circles[1][1]
+        for k in np.flatnonzero(gaps < needed):
+            gaps[k] = cKDTree(self.points[a][k]).query(self.points[b][k])[0].min()
         inside = [self._inside(self.points[a][0], self.points[b][0, 0]) or self._inside(self.points[b][0], self.points[a][0, 0])]
         if gaps.min() < needed or inside[0]:
             first, closest = 0 if inside[0] else int((gaps < needed).argmax()), int(gaps.argmin())
             distance = 'overlap' if inside[0] else f'are only {gaps.min():.2g} m from each other{self._when(closest)}'
-            self._add('obstacles', f'obstacles {a + 1} and {b + 1} {distance}: at least {round(needed / self.step)} grid steps are needed between two obstacles, {needed:.3g} m', a, b, time=self.times[first])
+            self._add('obstacles', f'obstacles {a + 1} and {b + 1} {distance}: at least {round(needed / self.step)} grid steps are needed between two obstacles, {needed:.3g} m', a, b, time=self.times[first],
+                      found=0 if inside[0] else gaps.min(), needed=needed)
 
     @staticmethod
     def _inside(contour, point):
@@ -464,6 +481,13 @@ class Placement:
         (x, y), after = (contour - point).T, np.roll(contour - point, -1, axis=0)
         turn = np.arctan2(x * after[:, 1] - y * after[:, 0], x * after[:, 0] + y * after[:, 1])
         return abs(turn.sum()) > np.pi
+
+
+def highest_frequency(cfg):
+    """Highest frequency of the sources and of the motions, in Hz. 0 if there is none."""
+    sources = [s._f for s in cfg.src if isinstance(s._f, (int, float))]
+    motions = [float(s.motion.frequency) for s in cfg.geo.immersed.shapes if s.motion]
+    return max(map(abs, sources + motions), default=0)
 
 
 class ImmersedWalls:

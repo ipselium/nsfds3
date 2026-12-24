@@ -6,18 +6,9 @@ from matplotlib.patches import Rectangle
 from rich import print
 from rich.markup import escape
 
-from nsfds3.solver.immersed import Placement
+from nsfds3.solver.immersed import ADVISED, Placement, highest_frequency
 
-ADVISED = 20            # Points per wavelength
-ADVISED_TURNING = 40    # The sound of an obstacle that turns only comes from its ends
 COPIES = 8              # Positions drawn for each moving obstacle
-
-
-def highest_frequency(cfg):
-    """Highest frequency of the sources and of the motions, in Hz. 0 if there is none."""
-    sources = [s._f for s in cfg.src if isinstance(s._f, (int, float))]
-    motions = [float(s.motion.frequency) for s in cfg.geo.immersed.shapes if s.motion]
-    return max(map(abs, sources + motions), default=0)
 
 
 def describe(cfg, msh, placement):
@@ -32,10 +23,9 @@ def describe(cfg, msh, placement):
     if frequency:
         points = c0 / frequency / step
         text.insert(2, f'Highest frequency: {frequency:.5g} Hz, {points:.3g} points per wavelength')
-        turning = any(placement.turns)
-        advised = ADVISED_TURNING if turning else ADVISED
+        advised = placement.advised
         if points < 0.98 * advised:
-            advices.append(f'at least {advised} points per wavelength are advised' + (' to compute the sound made by an obstacle that turns' if turning and points >= 0.98 * ADVISED else '')
+            advices.append(f'at least {advised} points per wavelength are advised' + (' to compute the sound made by an obstacle that turns' if any(placement.turns) and points >= 0.98 * ADVISED else '')
                            + f': steps of {c0 / frequency / advised:.2g} m')
     return text, advices
 

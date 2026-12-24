@@ -61,6 +61,11 @@ from nsfds3.cpgrid import Obstacle, utils as cputils
 from matplotlib.ticker import EngFormatter
 
 
+def iterations(duration, step, ns):
+    """Number of iterations needed to compute a duration, in s. It is a multiple of `ns`, so that the last fields are saved."""
+    return max(math.ceil(duration / step / ns), 1) * ns
+
+
 class Files:
 
     def __init__(self, path, directory, name, overwrite=False, verbose=False):
@@ -1292,7 +1297,7 @@ class CfgSetup:
                 raise ValueError('solver: give either `duration` or `nt`')
             if duration < 0:
                 raise ValueError('duration: positive value expected')
-            self.sol.nt = max(math.ceil(duration / self.seconds / self.sol.ns), 1) * self.sol.ns
+            self.sol.nt = iterations(duration, self.seconds, self.sol.ns)
 
         self.relaxation = CFG_THP.getboolean('relaxation', False)
         self.humidity = CFG_THP.getfloat('humidity', 50.)
