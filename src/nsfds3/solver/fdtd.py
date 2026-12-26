@@ -30,6 +30,9 @@ setup and run the simulation.
 import re
 import sys
 import pickle
+import signal
+import threading
+import contextlib
 import h5py
 import numpy
 from time import perf_counter as _pc
@@ -139,6 +142,8 @@ class FDTD:
         # Initialize timer
         self._timings = {}
         self._diverged = False
+        self._complete = True           # False during an iteration: fields can not be used to resume the simulation
+        self._interrupted = self._closing = False
 
         # Initialize sources (boundaries and domain)
         time = numpy.linspace(0, cfg.sol.nt * cfg.dt, cfg.sol.nt + 1)
@@ -150,6 +155,8 @@ class FDTD:
             last = numpy.flatnonzero(source.evolution)
             if cfg.atmosphere.window_velocity and len(last) and time[last[-1]] > cfg.atmosphere.window_start:
                 raise ValueError(f'atmosphere: sources are active until t = {time[last[-1]]:.4g} s. The domain can not move before (`window start`)')
+
+        self._keep_levels()
 
         # Initialize solver ()
         self.csolver = cFdtd(self.cfg, self.msh, ics=self.ics)
@@ -177,6 +184,19 @@ class FDTD:
 
         # First values of the probes
         self._p_update_probes()
+
+    def _evolutions(self):
+        """Description of the time evolutions of the sources."""
+        return str([getattr(s._f, 'description', getattr(s._f, '__name__', s._f)) for s in self.cfg.src.tes])
+
+    def _keep_levels(self):
+        """Sources of a simulation that is resumed keep their levels: they can depend on the duration of the first run."""
+        if not self.ics.has_old_fields or not self.cfg.src.tes:
+            return
+        with h5py.File(self.cfg.files.data_path, 'r') as file:
+            if file.attrs.get('evolutions') == self._evolutions():
+                for source, value in zip(self.cfg.src.tes, file.attrs['integrals']):
+                    source.I = float(value)
 
     def _init_immersed(self):
         """Obstacles that do not coincide with the grid."""
@@ -309,13 +329,37 @@ class FDTD:
               'Results of the previous iterations are kept. The time step may be too large (`cfl`), or the filters too weak.')
         sys.exit(1)
 
+    @contextlib.contextmanager
+    def _whole_iterations(self):
+        """Ctrl+C stops the simulation at the end of the current iteration: it can then be resumed. A second one stops it at once."""
+        if threading.current_thread() is not threading.main_thread() or signal.getsignal(signal.SIGINT) is not signal.default_int_handler:
+            yield
+            return
+
+        def handler(*_):
+            if self._interrupted and not self._closing:
+                raise KeyboardInterrupt
+            self._interrupted = True
+
+        signal.signal(signal.SIGINT, handler)
+        try:
+            yield
+        finally:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+
     def run(self):
         """Run simulation."""
+        self._interrupted = self._closing = False
+        with self._whole_iterations():
+            self._run()
+
+    def _run(self):
         ti = _pc()
         try:
             self.sfile = h5py.File(self.cfg.files.data_path, 'a')
             for self.cfg.sol.it in track(range(self.cfg.sol.it + 1, self.cfg.sol.nt + 1),
                                          disable=self.quiet):
+                self._complete = False
                 self._eulerian_fluxes()
                 measure = self.budget and not self.cfg.sol.it % self.cfg.sol.ns
                 if measure:
@@ -335,10 +379,13 @@ class FDTD:
                 self._averages()
                 if self.atmosphere:
                     self.atmosphere.update(self.cfg.sol.it)
+                self._complete = True
                 if not self.cfg.sol.it % self.cfg.sol.ns:
                     self._save()
                     self._log()
                 self._p_update_probes()
+                if self._interrupted:
+                    raise KeyboardInterrupt
 
             if not self.quiet:
                 msg = 'Simulation completed in [bold bright_cyan]{}[/].\n'
@@ -355,9 +402,13 @@ class FDTD:
 
         finally:
             # Save at least the last fields in case of resume
+            self._closing = True
             try:
                 if not self.cfg.sol.save and not self._diverged:
-                    self._save_last_fields()
+                    if self._complete:
+                        self._save_last_fields()
+                    else:
+                        print(f'[bold bright_magenta]Stopped during iteration {self.cfg.sol.it}: its fields are not saved, and the simulation can not be resumed from there.')
             finally:
                 try:
                     self.save_objects()
@@ -403,12 +454,20 @@ class FDTD:
     def _averages(self):
         """Update time averages, and save them once they are complete."""
         if self.averages and self.averages.update(self.cfg.sol.it):
-            try:
-                for name, value in self.averages.results().items():
-                    self.sfile.create_dataset(f'mean_{name}_it{self.cfg.sol.it}', data=value)
-            except OSError:
-                self._delete_iterations(self.cfg.sol.it)
-                raise
+            self._complete = not self.atmosphere        # Even if they can not be saved
+            self._save_averages(self.cfg.sol.it)
+
+    def _save_averages(self, it):
+        """Save the averages completed at iteration `it`. If it fails, nothing remains of them."""
+        results = self.averages.results()
+        try:
+            for name, value in results.items():
+                self.sfile.create_dataset(f'mean_{name}_it{it}', data=value)
+        except OSError:
+            for name in results:
+                if f'mean_{name}_it{it}' in self.sfile:
+                    del self.sfile[f'mean_{name}_it{it}']
+            raise
 
     @misc.timer
     def _vorticity(self):
@@ -463,6 +522,10 @@ class FDTD:
     def _save_iteration(self):
         """Save fields, pressure and probes at the current iteration."""
 
+        # Probe values (nothing yet at the initial save, when it < ns). They need no more space: they are saved even if the disk is full
+        if self.cfg.prb and self.cfg.sol.it >= self.cfg.sol.ns:
+            self.sfile['probe_values'][:, self.cfg.sol.it - self.cfg.sol.ns:self.cfg.sol.it] = self.probes
+
         # Save fields
         if self.cfg.sol.save:
             self._save_main_fields()
@@ -482,10 +545,6 @@ class FDTD:
 
         if self.budget and self.cfg.sol.it:
             self.sfile.create_dataset(f'les_it{self.cfg.sol.it}', data=self.budget.values)
-
-        # Unload probe values (nothing yet at the initial save, when it < ns)
-        if self.cfg.prb and self.cfg.sol.it >= self.cfg.sol.ns:
-            self.sfile['probe_values'][:, self.cfg.sol.it - self.cfg.sol.ns:self.cfg.sol.it] = self.probes
 
         # Without the fields, simulation cannot be resumed from this iteration
         if self.cfg.sol.save or self.cfg.sol.it == 0:
@@ -562,6 +621,11 @@ class FDTD:
             for name in ('jet', 'relaxation', 'averages', 'atmosphere', 'moving'):
                 if getattr(self, name) and f'state_{name}_it{self.cfg.sol.it}' in self.sfile:
                     getattr(self, name).state = self.sfile[f'state_{name}_it{self.cfg.sol.it}'][:]
+            # The last average was complete, but it could not be saved
+            if self.averages and self.averages.count == len(self.averages.weights):
+                last = self.cfg.sol.it - (self.cfg.sol.it - self.averages.start) % self.averages.step
+                if f'mean_p_it{last}' not in self.sfile:
+                    self._save_averages(last)
             probes = numpy.zeros((len(self.cfg.prb), self.cfg.sol.nt))
             probes[:, :self.cfg.sol.it] = self.sfile['probe_values'][:, :self.cfg.sol.it]
             del self.sfile['probe_values']
@@ -596,6 +660,8 @@ class FDTD:
                         self.sfile.create_dataset(f'static_{name}', data=value)
                 self.sfile.create_dataset('static_z', data=self.msh.axis[-1])
             self.sfile.attrs['gamma'] = self.cfg.tp.gamma
+            self.sfile.attrs['evolutions'] = self._evolutions()
+            self.sfile.attrs['integrals'] = [source.I for source in self.cfg.src.tes]
 
             probes = numpy.zeros((len(self.cfg.prb), self.cfg.sol.nt))
             self.sfile.create_dataset('probe_locations', data=self.cfg.prb.locs)

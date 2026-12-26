@@ -57,7 +57,10 @@ offers to continue it from the last saved iteration. With `resume = True`
 (section *[solver]*), it continues without asking. If the simulation was already
 complete, the number of additional iterations is requested. The last fields are
 saved when it ends, stops on an error or is interrupted with Ctrl+C, so that it can be resumed even
-with `save fields = False`. If it is killed (`kill -9`, power cut), the results already saved remain
+with `save fields = False`. Ctrl+C waits for the end of the current iteration. A second one stops the
+simulation at once: with `save fields = False`, this last iteration can then not be resumed.
+Results are those of a simulation that has not been interrupted, except rounding errors. Sources keep the
+levels of the first run, even if `nt` is increased. If it is killed (`kill -9`, power cut), the results already saved remain
 readable, but it can only be resumed with `save fields = True`.
 
 The make subcommand

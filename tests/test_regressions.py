@@ -17,6 +17,7 @@ import pathlib
 import pickle
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -2065,6 +2066,92 @@ class GridBackup(unittest.TestCase):
             self.assertEqual(new.call_count, calls)
 
 
+class Resume(unittest.TestCase):
+    """A simulation that has been interrupted gives the same results as a continuous one."""
+
+    def fdtd(self, directory, nt=60, frequency=4500., extra='[averages]\nfrequency=4500.\nperiods=1\nstart=0\n', save=False):
+        cfg = make_cfg('[geometry]\nshape=(64, 60)\nsteps=(0.01, 0.01)\nbc=WWWW\n'
+                       f'[solver]\nnt={nt}\nns=10\nresume=True\nsave fields={save}\n'
+                       f'[sources]\norigin=((20, 20), )\nS0=(1000., )\nBx=(0.04, )\nBy=(0.04, )\nevolution=({frequency}, )\n[probes]\nlocations=((30, 30), )\n{extra}', directory)
+        return FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
+
+    def results(self, fdtd):
+        with h5py.File(fdtd.cfg.files.data_path) as file:
+            return {name: file[name][()] for name in file if name.startswith(('p_it', 'mean_', 'probe_values'))} | {name: np.array(getattr(fdtd.csolver, name)) for name in ('r', 'ru', 'rv', 're')}
+
+    def interrupt(self, fdtd, step, iteration, times=1):
+        """Ctrl+C during a step of an iteration."""
+        function = getattr(fdtd, step)
+
+        def interrupted(*args, **kwargs):
+            out = function(*args, **kwargs)
+            if fdtd.cfg.sol.it == iteration:
+                for _ in range(times):
+                    os.kill(os.getpid(), signal.SIGINT)
+            return out
+
+        setattr(fdtd, step, interrupted)
+        with self.assertRaises(KeyboardInterrupt), contextlib.redirect_stdout(io.StringIO()):
+            fdtd.run()
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
+    def compare(self, fdtd, expected):
+        results = self.results(fdtd)
+        self.assertEqual(set(results), set(expected))
+        for name, value in expected.items():
+            np.testing.assert_allclose(results[name], value, atol=1e-8, err_msg=name)
+
+    def test_interruption(self):
+        """Ctrl+C waits for the end of the iteration, whatever the solver is doing."""
+        whole = self.fdtd(None)
+        whole.run()
+        expected = self.results(whole)
+        self.assertTrue(any(name.startswith('mean_p_it') for name in expected))
+        for iteration in (30, 33):
+            for step in ('_eulerian_fluxes', '_selective_filter', '_vorticity', '_averages', '_p_update_probes'):
+                with self.subTest(iteration=iteration, step=step), tempfile.TemporaryDirectory() as directory:
+                    self.interrupt(self.fdtd(directory), step, iteration)
+                    second = self.fdtd(directory)
+                    self.assertEqual(second.cfg.sol.it, iteration)
+                    second.run()
+                    self.compare(second, expected)
+
+    def test_second_interruption(self):
+        """A second Ctrl+C stops the simulation at once. An incomplete iteration is never used."""
+        for save, start in ((True, 20), (False, 0)):
+            with self.subTest(save=save), tempfile.TemporaryDirectory() as directory:
+                first = self.fdtd(directory, save=save)
+                self.interrupt(first, '_eulerian_fluxes', 23, times=2)
+                with h5py.File(first.cfg.files.data_path) as file:
+                    self.assertEqual(file.attrs['itmax'], start)
+                    self.assertNotIn('r_it23', file)
+
+    def test_average_not_saved(self):
+        """An average that could not be saved, since the disk was full, is saved when the simulation is resumed."""
+        whole = self.fdtd(None)
+        whole.run()
+        with tempfile.TemporaryDirectory() as directory:
+            first = self.fdtd(directory)
+            with mock.patch.object(first, '_save_averages', side_effect=OSError(28, 'No space left on device')), self.assertRaises(OSError), contextlib.redirect_stdout(io.StringIO()):
+                first.run()
+            second = self.fdtd(directory)
+            self.assertEqual(second.cfg.sol.it, 15)
+            second.run()
+            self.compare(second, self.results(whole))
+
+    def test_source_level(self):
+        """A source keeps its level if the simulation is extended before its first maximum."""
+        with tempfile.TemporaryDirectory() as directory:
+            first = self.fdtd(directory, nt=20, frequency=200., extra='')
+            first.run()
+            second = self.fdtd(directory, nt=60, frequency=200., extra='')
+            alone = self.fdtd(None, nt=60, frequency=200., extra='')
+            self.assertEqual(second.cfg.src.tes[0].I, first.cfg.src.tes[0].I)
+            self.assertNotAlmostEqual(alone.cfg.src.tes[0].I / first.cfg.src.tes[0].I, 1, places=1)
+            other = self.fdtd(directory, nt=60, frequency=300., extra='')        # This is another source
+            self.assertNotEqual(other.cfg.src.tes[0].I, first.cfg.src.tes[0].I)
+
+
 class DiskFull(unittest.TestCase):
 
     def cfg(self, directory, save):
@@ -3498,7 +3585,15 @@ class MovingObstacles(unittest.TestCase):
             half.cfg.write(path)
             self.assertEqual(CfgSetup(path).geo, half.cfg.geo)
             second = self.fdtd(shape, sources=self.PULSE, nt=120, directory=directory, resume=True)
-        np.testing.assert_allclose(np.asarray(second.csolver.p) - 101325, np.asarray(whole.csolver.p) - 101325, atol=1e-5)
+        np.testing.assert_allclose(np.asarray(second.csolver.p) - 101325, np.asarray(whole.csolver.p) - 101325, atol=1e-8)
+
+    def test_source_in_the_zone(self):
+        """The energy of a source that is close to a moving obstacle is not taken back."""
+        source = 'origin=((64, 45), )\nS0=(100., )\nBx=(0.02, )\nBy=(0.02, )\nevolution=(500., )\n'
+        fields = [self.fdtd(f"{{'circle': 0.1, 'center': (0.0023, 0.0041){motion}}}", sources=source, nt=100) for motion in ('', ", 'motion': {'velocity': (1e-9, 0.), 'start': 1e-3}")]
+        p = [np.asarray(f.csolver.p) - 101325 for f in fields]
+        fluid = fields[0].immersed.fluid
+        self.assertLess(np.linalg.norm((p[0] - p[1])[fluid]) / np.linalg.norm(p[0][fluid]), 0.01)
 
     def test_views_and_probes(self):
         """The outline follows the obstacle, and probes that are covered by it record the static pressure."""
@@ -3671,7 +3766,7 @@ class MovingSolids(unittest.TestCase):
             half.cfg.write(path)
             self.assertEqual(CfgSetup(path).geo, half.cfg.geo)
             second = self.fdtd(shape, sources=self.PULSE, nt=60, directory=directory, resume=True)
-        np.testing.assert_allclose(np.asarray(second.csolver.p) - 101325, np.asarray(whole.csolver.p) - 101325, atol=1e-5)
+        np.testing.assert_allclose(np.asarray(second.csolver.p) - 101325, np.asarray(whole.csolver.p) - 101325, atol=1e-8)
 
     def test_views_and_probes(self):
         """The sections follow the obstacle, the trajectory is drawn, and probes that are covered record the static pressure."""

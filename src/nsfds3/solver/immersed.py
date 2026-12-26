@@ -679,7 +679,13 @@ class MovingWalls(ImmersedWalls):
         placement = self.PLACEMENT(cfg, msh)
         placement.check()
         self.origins = self._origins(placement, msh)
+        fields = [np.asarray(getattr(csolver, name)) for name in ('r', 'ru', 'rv', 're', *(('rw', ) if msh.ndim == 3 else ()))]
+        saved = [field.copy() for field in fields] if it else []
         csolver.set_moving([self._body(shape) for shape in self.shapes], self.poses(it))
+        # The solver has filled the points beyond the walls. For a simulation that is resumed, it must be done at the beginning of the next iteration,
+        # after the first part of the balance of mass and energy: otherwise, the correction is not the same
+        for field, values in zip(fields, saved):
+            field[...] = values
 
     def _origins(self, placement, msh):
         """Position in the grid of the origin of the coordinates, for each obstacle."""

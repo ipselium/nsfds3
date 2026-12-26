@@ -36,6 +36,9 @@ Next version (not released yet)
 - A simulation that diverges now stops by itself, and NaN are no longer saved (`nan_check` is True by default).
 - `nsfds3 make movie` only reads the planes that it shows in 3d. The scale of the colors is that of these planes, and no longer that of the whole domain.
 - Results can be read during the simulation, and remain readable if it is killed, even with `save fields = False`.
+- A simulation interrupted with Ctrl+C stops at the end of the current iteration. Before that, it could be resumed from an incomplete iteration, with wrong results,
+  and values of the probes or averages could be missing.
+- Sources with a constant time evolution, or whose first maximum was not reached yet, keep their levels when a simulation is extended with a larger `nt`.
 - Quiet mode no longer hides the warnings about the stability of the simulation.
 - New option `obstacles`: obstacles can be described in the configuration file, without python file.
 - The faces of an `Obstacle` created without `bc` are now walls (`W`), as documented. Nothing was imposed on them, and the simulation diverged.
