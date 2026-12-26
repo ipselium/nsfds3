@@ -35,6 +35,7 @@ Next version (not released yet)
 - `nsfds3 show grid` draws the immersed obstacles, their trajectories, and everything that is wrong with their positions.
 - A simulation that diverges now stops by itself, and NaN are no longer saved (`nan_check` is True by default).
 - `nsfds3 make movie` only reads the planes that it shows in 3d. The scale of the colors is that of these planes, and no longer that of the whole domain.
+- Quiet mode no longer hides the warnings about the stability of the simulation.
 - New option `obstacles`: obstacles can be described in the configuration file, without python file.
 - The faces of an `Obstacle` created without `bc` are now walls (`W`), as documented. Nothing was imposed on them, and the simulation diverged.
 - The number of threads never exceeds `OMP_NUM_THREADS`, nor the number of processors given to the process (`taskset`, slurm...).

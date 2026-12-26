@@ -41,7 +41,7 @@ The main options are:
 - ``-n``, ``--nt``: Number of time iterations
 - ``-t``, ``--timings``: Display complete timings
 - ``-f``, ``--force-build``: Force grid building
-- ``-q``, ``--quiet``: Quiet mode
+- ``-q``, ``--quiet``: Quiet mode. Only the warnings about the stability of the simulation, and errors, are displayed
 
 These options take precedence over the values of the configuration file.
 

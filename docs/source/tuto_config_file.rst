@@ -12,7 +12,7 @@ This file can contain the following entries.
 
    [general]
    version = 0.1.0
-   quiet = True|False                # Quiet mode
+   quiet = True|False                # Quiet mode (warnings about stability are still displayed)
    mp = True|False                   # Use several threads (True by default)
 
    [files]

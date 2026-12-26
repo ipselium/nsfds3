@@ -286,11 +286,12 @@ class ObstacleStability(unittest.TestCase):
         for nu, cfl, obstacles, expected in ((0.2, 0.5, obs, True), (0.2, 0.25, obs, False), (0.2, 0.5, [], False), (0.4, 0.5, obs, False)):
             cfg = simple_cfg((60, 60), 'WWWW', solver=f'selective filter n-strength={nu}\ncfl={cfl}\n')
             msh = CartesianGrid((60, 60), steps=(1., 1.), bc='WWWW', obstacles=obstacles)
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                FDTD(cfg, msh, ics=Fields(), quiet=False, overwrite=True)
-            with self.subTest(nu=nu, cfl=cfl):
-                self.assertEqual('too weak' in out.getvalue(), expected)
+            for quiet in (False, True):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    FDTD(cfg, msh, ics=Fields(), quiet=quiet, overwrite=True)
+                with self.subTest(nu=nu, cfl=cfl, quiet=quiet):
+                    self.assertEqual('too weak' in out.getvalue(), expected)
 
 
 class LowDissipationFilter(unittest.TestCase):
@@ -520,11 +521,12 @@ class CurvilinearObstacles(unittest.TestCase):
             cfg = simple_cfg((40, 40), 'WWWW', solver=f'cfl={cfl}\n')
             msh = CurvilinearGrid((40, 40), steps=(1., 1.), bc='WWWW', curvfunc=lambda x, y: (x.copy(), factor * y))
             self.assertAlmostEqual(msh.distortion, np.sqrt((1 + factor ** -2) / 2))
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                FDTD(cfg, msh, ics=Fields(), quiet=False, overwrite=True)
-            with self.subTest(factor=factor, cfl=cfl):
-                self.assertEqual('time step may be too large' in out.getvalue(), expected)
+            for quiet in (False, True):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    FDTD(cfg, msh, ics=Fields(), quiet=quiet, overwrite=True)
+                with self.subTest(factor=factor, cfl=cfl, quiet=quiet):
+                    self.assertEqual('time step may be too large' in out.getvalue(), expected)
 
 
 class Configurations(unittest.TestCase):
@@ -2625,8 +2627,6 @@ class Graphics(unittest.TestCase):
                     viewer.movie(view=view, dpi=40)
                     self.assertGreater((cfg.files.directory / f'test_{view}.mkv').stat().st_size, 1000)
 
-    def test_slices_from_the_command_line(self):
-        from nsfds3 import main
     @unittest.skipUnless(shutil.which('ffmpeg'), 'ffmpeg is needed')
     def test_movie_only_reads_its_planes(self):
         from nsfds3.graphics.graphics import _get_norm
@@ -2648,6 +2648,8 @@ class Graphics(unittest.TestCase):
             _, images = viewer._frame(data.get(view='p', iteration=20), _get_norm(data.get(view='p', iteration=20), -1, 1), slices=where)
             np.testing.assert_array_equal(np.asarray(images[2].get_array()).ravel(), data.get(view='p', iteration=20)[5, :-1, :-1].ravel())
 
+    def test_slices_from_the_command_line(self):
+        from nsfds3 import main
         cfg, msh = self.cases[1]
         for command, method in (('show', 'show'), ('make', 'movie')):
             for given, expected in ((['-s', '5', '0', '3'], [5, 0, 3]), ([], None)):
@@ -2683,6 +2685,14 @@ class StratifiedAtmosphere(unittest.TestCase):
 
     def pressure(self, solver):
         return np.asarray(solver.csolver.p) - solver.atmosphere.static
+
+    def test_viscosity_warning_in_quiet_mode(self):
+        for step, expected in ((500., False), (2500., True)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.fdtd(steps=(step, step), run=False)
+            with self.subTest(step=step):
+                self.assertEqual('viscosity of the upper atmosphere' in out.getvalue(), expected)
 
     def test_hydrostatic(self):
         """Isothermal atmosphere: the pressure decreases exponentially with the scale height."""

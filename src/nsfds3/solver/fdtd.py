@@ -69,7 +69,7 @@ class FDTD:
     ics: CustomInitialConditions
         Custom Initial conditions
     quiet: bool
-        If True, do not display informations on the standard output
+        If True, do not display informations on the standard output, except the warnings about stability
     timings: bool
         If True, display complete timings during the simulation
     overwrite: bool
@@ -212,7 +212,7 @@ class FDTD:
         The measured limit is about 0.4 on a regular 2d grid, 0.55 on distorted grids, and 0.6 in 3d.
         """
         strength = self.cfg.sol.xnu_n if self.cfg.sol.flt else 0
-        if not self.quiet and (len(self.msh.obstacles) or self.cfg.geo.immersed) and strength < ratio * self.cfg.sol.cfl:
+        if (len(self.msh.obstacles) or self.cfg.geo.immersed) and strength < ratio * self.cfg.sol.cfl:
             print('[bold bright_magenta]Warning : selective filter may be too weak to be stable near the obstacles.\n'
                   f'Set `selective filter n-strength` to at least {ratio * self.cfg.sol.cfl:.2f}, or reduce `cfl`.')
 
@@ -229,7 +229,7 @@ class FDTD:
             base = self.cfg.atmosphere.base(self.cfg.tp, self.msh)
             distortion = self.msh.distortion * (base['c'] + numpy.hypot(base['wind'], base['crosswind'])).max() / self.cfg.tp.c0
             self._check_diffusion(base)
-        if not self.quiet and self.cfg.sol.cfl * distortion > limit:
+        if self.cfg.sol.cfl * distortion > limit:
             print('[bold bright_magenta]Warning : time step may be too large to be stable on this grid '
                   f'(effective cfl of {self.cfg.sol.cfl * distortion:.2f}).\n'
                   f'Set `cfl` to {int(100 * limit / distortion) / 100:.2f} or less.')
@@ -242,7 +242,7 @@ class FDTD:
         Viscous fluxes are integrated once per iteration. The thermal diffusion of a wave described by about 3 points per wavelength is
         stable if gamma / Pr * nu * dt * sum(1.9 / step)^2 < 2.
         """
-        if self.quiet or not self.cfg.sol.vsc:
+        if not self.cfg.sol.vsc:
             return
         tp = self.cfg.tp
         temperature = base['c']**2 / (tp.gamma * tp.R)
