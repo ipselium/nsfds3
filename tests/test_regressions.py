@@ -2096,6 +2096,28 @@ class DiskFull(unittest.TestCase):
             self.run_until_full(cfg, 'ru_it30', fdtd=fdtd)
         self.assertEqual(self.finish(directory, True)[0], 20)
 
+    def test_saves_are_readable_during_the_simulation(self):
+        """The file on the disk is complete after each save: this is what remains if the process is killed."""
+        for save in (True, False):
+            directory = tempfile.mkdtemp(dir=_HOME.name)
+            cfg = self.cfg(directory, save)
+            fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
+            copy = os.path.join(directory, 'copy.hdf5')
+            log, seen = fdtd._log, []
+
+            def check():
+                log()
+                shutil.copy(cfg.files.data_path, copy)
+                with h5py.File(copy, 'r') as file:
+                    self.assertEqual({int(name[4:]) for name in file if name.startswith('p_it')},
+                                     set(range(0, cfg.sol.it + 1, 10)))
+                    np.testing.assert_array_equal(file[f'p_it{cfg.sol.it}'][()], fdtd.csolver.p)
+                    self.assertTrue(file['probe_values'][0, cfg.sol.it - 1])
+                seen.append(cfg.sol.it)
+            fdtd._log = check
+            fdtd.run()
+            self.assertEqual(seen, [10, 20, 30, 40])
+
     def names(self, cfg):
         with Hdf5Wrapper(cfg.files.data_path) as data:
             return set(data.data)

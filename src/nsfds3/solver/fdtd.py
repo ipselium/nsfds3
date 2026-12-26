@@ -490,6 +490,8 @@ class FDTD:
         # Without the fields, simulation cannot be resumed from this iteration
         if self.cfg.sol.save or self.cfg.sol.it == 0:
             self._set_itmax()
+        else:
+            self.sfile.flush()          # Otherwise, this save is lost if the process is killed
 
     def _save_last_fields(self):
         """Save fields and probes at the current iteration, from which simulation can be resumed."""

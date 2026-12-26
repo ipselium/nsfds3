@@ -56,7 +56,9 @@ If a simulation has been interrupted, launching it again with the same configura
 offers to continue it from the last saved iteration. With `resume = True`
 (section *[solver]*), it continues without asking. If the simulation was already
 complete, the number of additional iterations is requested. The last fields are
-always saved, so that a simulation can be resumed even with `save fields = False`.
+saved when it ends, stops on an error or is interrupted with Ctrl+C, so that it can be resumed even
+with `save fields = False`. If it is killed (`kill -9`, power cut), the results already saved remain
+readable, but it can only be resumed with `save fields = True`.
 
 The make subcommand
 ===================
