@@ -400,7 +400,7 @@ Rigid obstacles do not have to follow the grid. They are described in meters, fr
        {'ellipse': (0.55, 0.13), 'center': (1.65, 0.65), 'angle': -25},
        ]
 
-`polygon` and `curve` are also available. In 3d, the shapes are `sphere`, `ellipsoid`, `box`, `torus`, and the previous ones with a `height`: `{'sphere': 0.1, 'center': (0.5, 0.5, 0.5)}`. In 2d, obstacles can move, with the key `motion`: `{'circle': 0.3, 'motion': {'velocity': (0., 30.), 'start': 0.01}}`. The page :doc:`immersed_walls` describes the options, the conditions to satisfy, the method, and its accuracy.
+`polygon` and `curve` are also available. In 3d, the shapes are `sphere`, `ellipsoid`, `box`, `torus`, and the previous ones with a `height`: `{'sphere': 0.1, 'center': (0.5, 0.5, 0.5)}`. Obstacles can move, with the key `motion`: `{'circle': 0.3, 'motion': {'velocity': (0., 30.), 'start': 0.01}}` in 2d. The page :doc:`immersed_walls` describes the options, the conditions to satisfy, the method, and its accuracy.
 
 Custom obstacles and transformations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

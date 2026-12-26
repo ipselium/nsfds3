@@ -196,7 +196,7 @@ class Immersed:
         from nsfds3.solver.solids import Solid      # It needs this module
         self.values = tuple(values)
         solid = [isinstance(value, dict) and bool({*Solid.KINDS, 'height'} & set(value)) for value in self.values]
-        self.shapes = [Solid(value) if s else Shape(value, file) for value, s in zip(self.values, solid)]
+        self.shapes = [(Solid if s else Shape)(value, file) for value, s in zip(self.values, solid)]
         self.solid = any(solid)
 
     def __bool__(self):
@@ -414,14 +414,20 @@ class Placement:
             distance = np.maximum(distance, np.append(0, np.cumsum(np.hypot(*np.diff(path[0, :2])) + radius * abs(np.diff(path[0, 2])))))
             paths.append(path[0])
             contours.append(contour)
-        count = min(int(distance[-1] / self.step) + 1, 5000)
-        chosen = np.unique(np.append(np.searchsorted(distance, np.linspace(0, distance[-1], count + 1)[:-1]), len(t) - 1)) if distance[-1] else np.array([0])
+        chosen = self._chosen(distance)
         self.times, self.points, self.turns = t[chosen], [], [np.ptp(path[2]) > 1e-9 for path in paths]
         self.paths = [path[:, chosen] for path in paths]
         for contour, path in zip(contours, self.paths):
             x, y = contour[:, :2].T
             c, s = np.cos(path[2])[:, None], np.sin(path[2])[:, None]
             self.points.append(np.stack([path[0][:, None] + c * x - s * y, path[1][:, None] + s * x + c * y], -1))
+
+    def _chosen(self, distance):
+        """Times to check: obstacles move by one grid step between two of them. `distance`: largest distance covered at each time."""
+        if not distance[-1]:
+            return np.array([0])
+        count = min(int(distance[-1] / self.step) + 1, 5000)
+        return np.unique(np.append(np.searchsorted(distance, np.linspace(0, distance[-1], count + 1)[:-1]), len(distance) - 1))
 
     @property
     def advised(self):
@@ -434,13 +440,16 @@ class Placement:
     def _check_shape(self, n, shape):
         """Thickness, distance between the faces, velocity, and corners."""
         name = self._name(n)
-        if self.speeds[n] > FASTEST * self.c0:
-            self._add('speed', f'{name} moves at Mach {self.speeds[n] / self.c0:.2f}. It must be lower than {FASTEST}', n, mach=self.speeds[n] / self.c0, needed=FASTEST)
+        self._check_speed(n)
         if shape.kind == 'polygon' and not shape.rounding and self.turns[n]:
             self._add('corners', f'{name} turns, and its sharp corners are not accurate. Use `rounding`', n)
         contour = shape.local_contour(STEP * self.step)
         contour[:, :4] /= self.step
         self._check_faces(n, *[size * self.step for size in faces(contour)])
+
+    def _check_speed(self, n):
+        if self.speeds[n] > FASTEST * self.c0:
+            self._add('speed', f'{self._name(n)} moves at Mach {self.speeds[n] / self.c0:.2f}. It must be lower than {FASTEST}', n, mach=self.speeds[n] / self.c0, needed=FASTEST)
 
     def _check_faces(self, n, thickness, hole):
         """Thickness, and distance between two faces, in meters."""
@@ -653,11 +662,13 @@ class MovingWalls(ImmersedWalls):
         Configuration of the simulation
     msh: CartesianGrid
         Grid used for the simulation
-    csolver: cFdtd2d
+    csolver: cFdtd2d, or cFdtd3d
         Solver
     it: int
         Iteration from which the simulation begins
     """
+
+    PLACEMENT = Placement
 
     def __init__(self, cfg, msh, csolver, it=0):
         self.csolver = csolver
@@ -665,23 +676,31 @@ class MovingWalls(ImmersedWalls):
         self.step = min(msh.steps)
         self.shapes = cfg.geo.immersed.shapes
         self.seconds, self.scale = cfg.seconds, cfg.seconds / cfg.dt      # Scale of the velocities, 1 if they are not normalized
-        placement = Placement(cfg, msh)
+        placement = self.PLACEMENT(cfg, msh)
         placement.check()
-        self.origins = [self._origin(points.mean((0, 1)), (msh.x, msh.y)) for points in placement.points]
+        self.origins = self._origins(placement, msh)
         csolver.set_moving([self._body(shape) for shape in self.shapes], self.poses(it))
+
+    def _origins(self, placement, msh):
+        """Position in the grid of the origin of the coordinates, for each obstacle."""
+        return [self._origin(points.mean((0, 1)), (msh.x, msh.y)) for points in placement.points]
 
     def _body(self, shape):
         """Description of an obstacle for the solver."""
-        contour = self._grid_units(shape.local_contour(STEP * self.step))
-        half = int(np.ceil(np.hypot(*contour[:, :2].T).max())) + TABLE + 1
+        return self._section(self._grid_units(shape.local_contour(STEP * self.step))) | {'moving': bool(shape.motion)}
+
+    @staticmethod
+    def _section(contour, reach=TABLE):
+        """Contour in grid steps, and table of its closest segments up to the distance `reach`."""
+        half = int(np.ceil(np.hypot(*contour[:, :2].T).max())) + reach + 1
         axis = np.arange(4 * half + 1) / 2 - half
         points = np.stack(np.meshgrid(axis, axis, indexing='ij'), -1).reshape(-1, 2)
         gap, table = cKDTree((contour[:, :2] + contour[:, 2:4]) / 2).query(points)
-        for part in np.array_split(np.flatnonzero(gap > TABLE), max(len(points) // 100000, 1)):
+        for part in np.array_split(np.flatnonzero(gap > reach), max(len(points) // 100000, 1)):
             if len(part):
                 table[part] = np.where(nearest(contour, points[part])[0] > 0, -1, -2)
         table = table.reshape(len(axis), -1)
-        return {'segments': contour, 'hollow': hollows(contour), 'corner': CORNER, 'table': table, 'moving': bool(shape.motion)}
+        return {'segments': contour, 'hollow': hollows(contour), 'corner': CORNER, 'table': table}
 
     def poses(self, it):
         """Positions of the obstacles during the iteration that follows `it`, for the solver."""

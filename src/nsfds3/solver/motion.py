@@ -11,40 +11,49 @@ class Motion:
     Parameters
     ----------
     values: dict, or str
-        - `velocity`: velocity (u, v), in m/s
+        - `velocity`: velocity (u, v), or (u, v, w) in 3d, in m/s
         - `rotation`: angular velocity, in degrees/s
-        - `amplitude`: amplitude (x, y) of a harmonic displacement, in m
+        - `amplitude`: amplitude (x, y), or (x, y, z) in 3d, of a harmonic displacement, in m
         - `swing`: amplitude of a harmonic rotation, in degrees
         - `frequency`: frequency of `amplitude` and `swing`, in Hz
+        - `axis`: axis of `rotation` and `swing`, in 3d only. It goes through the center of the obstacle. z by default
         - `start`: duration of the start, in s. The motion is smoothly established. One period of `frequency` by default
 
         Or name of a function of the file given by the option `file`, which returns the displacement (x, y) in m, or (x, y, angle) with an angle in
-        degrees, for an array of times in s.
+        degrees, for an array of times in s. In 3d: (x, y, z), or (x, y, z, angle), whose axis is z.
     file: pathlib.Path, optional
         Python file
+    ndim: int
+        Number of dimensions
     """
 
     NAMES = {'velocity': (2, ), 'rotation': (), 'amplitude': (2, ), 'swing': (), 'frequency': (), 'start': ()}
+    ndim = 2            # Results of the previous versions do not have it
 
-    def __init__(self, values, file=None):
-        self.values, self.file = values, file
+    def __init__(self, values, file=None, ndim=2):
+        self.values, self.file, self.ndim = values, file, ndim
         self._function = None
-        for name, shape in self.NAMES.items():
+        names = {name: (ndim, ) if shape else () for name, shape in self.NAMES.items()} | ({'axis': (3, )} if ndim == 3 else {})
+        for name, shape in names.items():
             setattr(self, name, np.zeros(shape))
+        if ndim == 3:
+            self.axis = np.array([0., 0., 1.])
         if isinstance(values, str):
             if self.function is None:
                 raise ValueError(f'immersed: function {values} (motion) not found in the file given by `file`')
             return
-        if not isinstance(values, dict) or not values or set(values) - set(self.NAMES):
-            raise ValueError('immersed: motion must be the name of a function, or a dictionary with some of: ' + ', '.join(self.NAMES))
+        if not isinstance(values, dict) or not values or set(values) - set(names):
+            raise ValueError('immersed: motion must be the name of a function, or a dictionary with some of: ' + ', '.join(names))
         for name, value in values.items():
             try:
                 value = np.array(value, dtype=float)
             except (TypeError, ValueError):
                 value = None
-            if value is None or value.shape != self.NAMES[name] or not np.isfinite(value).all():
+            if value is None or value.shape != names[name] or not np.isfinite(value).all():
                 raise ValueError(f'immersed: {name} (motion) is not valid')
             setattr(self, name, value)
+        if ndim == 3 and not self.axis.any():
+            raise ValueError('immersed: axis (motion) is not valid')
         steady, harmonic = np.any(self.velocity) or self.rotation, np.any(self.amplitude) or self.swing
         if not steady and not harmonic:
             raise ValueError('immersed: motion needs `velocity`, `rotation`, `amplitude`, or `swing`')
@@ -67,20 +76,21 @@ class Motion:
         return self._function
 
     def _call(self, t):
-        """Values of the python function: x, y in m, and angle in radians."""
-        out = np.zeros((3, len(t)))
+        """Values of the python function: x, y[, z] in m, and angle in radians."""
+        out = np.zeros((self.ndim + 1, len(t)))
         values = self.function(np.maximum(t, 0))
-        if not isinstance(values, (tuple, list, np.ndarray)) or len(values) not in (2, 3):
-            raise ValueError(f'immersed: {self.values}(t) must return (x, y) or (x, y, angle)')
+        if not isinstance(values, (tuple, list, np.ndarray)) or len(values) not in (self.ndim, self.ndim + 1):
+            names = 'xyz'[:self.ndim]
+            raise ValueError(f'immersed: {self.values}(t) must return ({", ".join(names)}) or ({", ".join(names)}, angle)')
         for i, value in enumerate(values):
             out[i] = value
         if not np.isfinite(out).all():
             raise ValueError(f'immersed: {self.values}(t) must return finite values')
-        out[2] = np.radians(out[2])
+        out[-1] = np.radians(out[-1])
         return out
 
     def __call__(self, t, step=None):
-        """Displacement (x, y, angle), and its first and second derivatives: array of shape (3, 3, number of times). Angles are in radians.
+        """Displacement (x, y[, z], angle), and its first and second derivatives: array of shape (3, ndim + 1, number of times). Angles are in radians.
 
         Parameters
         ----------

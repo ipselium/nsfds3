@@ -103,6 +103,8 @@ def preview(cfg, msh):
     if not placement.problems:
         print('[bold green]The obstacles are well placed.[/]')
     if msh.ndim == 3:
+        moving = [n for n, shape in enumerate(placement.shapes) if shape.motion and hasattr(placement, 'paths')]
+        msh.trajectories = [(n + 1, placement.paths[n], placement.shapes[n].at(placement.paths[n][:, -1])) for n in moving]
         msh.show()
     else:
         draw(cfg, msh, placement)

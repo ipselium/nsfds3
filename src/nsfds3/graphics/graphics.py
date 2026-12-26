@@ -133,6 +133,7 @@ class MeshViewer:
 
     def _frame3d(self, cbar=False, **kwargs):
 
+        self._sections = []
         slices = self._get_slices(kwargs.get('slices'))
         fig, ax_xy = _plt.subplots(figsize=kwargs.get('figsize'), dpi=kwargs.get('dpi'), tight_layout=True)
 
@@ -211,11 +212,22 @@ class MeshViewer:
         missing, = {0, 1, 2} - set(indices)
         points = _np.zeros((*u.shape, 3))
         points[..., indices[0]], points[..., indices[1]], points[..., missing] = u, v, axes[missing]
+        self._sections.append((ax, u, v, points))
         for solid in getattr(self.msh, 'solids', ()):
-            distance = solid.distance(points, min(self.msh.steps))
+            self._section(ax, u, v, points, solid)
+        # `nsfds3 show grid`: last positions, and paths of the centers seen along the third axis
+        for _, path, last in getattr(self.msh, 'trajectories', ()):
+            distance = last.distance(points, min(self.msh.steps))
             if distance.min() < 0:
-                ax.contourf(u, v, distance, levels=[-_np.inf, 0], colors=['0.85'], zorder=100)
-                ax.contour(u, v, distance, levels=[0], colors='k', linewidths=1.5, zorder=101)
+                ax.contour(u, v, distance, levels=[0], colors='royalblue', linewidths=1, linestyles='--', zorder=102)
+            ax.plot(path[indices[0]], path[indices[1]], color='royalblue', linewidth=2, zorder=103)
+
+    def _section(self, ax, u, v, points, solid):
+        """Draw the section of an obstacle."""
+        distance = solid.distance(points, min(self.msh.steps))
+        if distance.min() < 0:
+            ax.contourf(u, v, distance, levels=[-_np.inf, 0], colors=['0.85'], zorder=100)
+            ax.contour(u, v, distance, levels=[0], colors='k', linewidths=1.5, zorder=101)
 
     def _frame2d(self, cbar=False, **kwargs):
 
@@ -549,8 +561,16 @@ class MPLViewer(MeshViewer):
     def _move_outlines(self, iteration):
         """Draw the moving obstacles at their position."""
         immersed = getattr(self.cfg.geo, '_immersed', None)
-        if immersed and immersed.moving and getattr(self, 'outlines', None):
+        if immersed and immersed.moving and (getattr(self, 'outlines', None) or getattr(self, '_sections', None)):
             iteration = closest_index(iteration, self.data.ns, self.data.nt) if isinstance(self.data, Hdf5Wrapper) else self.cfg.sol.it
+            if immersed.solid:
+                time = iteration * self.cfg.seconds
+                for ax, *section in self._sections:
+                    for collection in [c for c in ax.collections if c.get_zorder() in (100, 101)]:
+                        collection.remove()
+                    for solid in immersed.shapes:
+                        self._section(ax, *section, solid.at(solid.pose(time, self.cfg.seconds)[0, :, 0]) if solid.motion else solid)
+                return
             for patch, outline in zip(self.outlines, immersed.outlines(0.4 * min(self.cfg.geo.steps), iteration * self.cfg.seconds, self.cfg.seconds)):
                 patch.set_xy(outline)
 
@@ -712,7 +732,7 @@ class MPLViewer(MeshViewer):
                 else:
                     im.set_array(var.T[::dx, ::dy][:-1, :-1])
                     axes[0].set_title(metadata['var'] + f' (n={i})' + moved)
-                    self._move_outlines(i)
+                self._move_outlines(i)
 
                 # grab_frame() takes 90% of the time to make the animation.
                 # the self.fig.canvas.draw() in writer.grab_frame() is responsible of this !
@@ -810,6 +830,7 @@ class PlyViewer:
         self.ndim = len(self.shape)
         self.obstacles = obj.obstacles
         self.outlines, self.solids = getattr(obj, 'outlines', ()), getattr(obj, 'solids', ())
+        self.trajectories = getattr(obj, 'trajectories', ())
         self.traces = []
 
         self.x = getattr(obj, 'x', _np.arange(self.shape[0]))
@@ -990,6 +1011,12 @@ class PlyViewer:
             for n, solid in enumerate(self.solids, 1):
                 (x, y, z), (i, j, k) = [values.T for values in solid.surface(_np.ptp(solid.extent(min(self.x[1] - self.x[0], 1)), axis=0).max() / 40)]
                 data.append(_go.Mesh3d(x=x, y=y, z=z, i=i, j=j, k=k, color='gray', name=f'immersed {n}', opacity=1, flatshading=False))
+
+            # Moving obstacles: path of their centers, and last position
+            for n, path, last in self.trajectories:
+                (x, y, z), (i, j, k) = [values.T for values in last.surface(_np.ptp(last.extent(min(self.x[1] - self.x[0], 1)), axis=0).max() / 40)]
+                data.append(_go.Mesh3d(x=x, y=y, z=z, i=i, j=j, k=k, color='royalblue', name=f'end of {n}', opacity=0.3, flatshading=False))
+                data.append(_go.Scatter3d(x=path[0], y=path[1], z=path[2], mode='lines', line={'color': 'royalblue', 'width': 5}, name=f'path of {n}', showlegend=False))
 
         if domains:
             if bounds:

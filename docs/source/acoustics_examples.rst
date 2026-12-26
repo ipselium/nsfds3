@@ -170,6 +170,20 @@ Configuration: :download:`moving.conf <examples/acoustics/moving.conf>`
 
    <video src="_static/moving.mp4" width="100%" controls loop muted></video>
 
+Moving obstacles in 3d
+----------------------
+
+The sound comes from the small sphere on the left, which oscillates by 2 mm at 2145 Hz. A larger one crosses the waves at 30 m/s, and a ring turns at 8000 degrees/s. There is no other
+source. See :ref:`Moving obstacles in 3d <moving_solids>` for the options.
+
+Configuration: :download:`moving_solids.conf <examples/acoustics/moving_solids.conf>`. The simulation took 18 minutes on 8 cores of a busy computer. The movie shows the planes that go through the centers of the obstacles::
+
+   nsfds3 make movie p -s 114 68 68 -c moving_solids.conf
+
+.. raw:: html
+
+   <video src="_static/moving_solids.mp4" width="100%" controls loop muted></video>
+
 Losses and absorbing materials
 ==============================
 

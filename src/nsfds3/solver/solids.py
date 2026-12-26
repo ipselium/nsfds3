@@ -1,18 +1,21 @@
-"""Rigid and fixed walls that do not coincide with the grid (immersed walls), in 3d.
+"""Rigid walls that do not coincide with the grid (immersed walls), in 3d.
 
 The method is the same as in 2d: see :py:mod:`nsfds3.solver.immersed`. Here, obstacles are described by the distance to their surface: no mesh
 of the surface is needed. See the page `immersed_walls` of the documentation.
 """
 
+import copy
+
 import numpy as np
 from scipy.ndimage import binary_dilation, distance_transform_cdt
 from scipy.spatial import Delaunay, cKDTree
 
-from nsfds3.solver.immersed import (ADVISED, CLOSE, CORNER, MARGIN, STEP, THICKNESS, VISCOUS, ImmersedWalls, Placement, Shape, faces, hollows,
-                                    nearest, regular_part)
+from nsfds3.solver.immersed import (CLOSE, CORNER, MARGIN, STEP, TABLE, VISCOUS, ImmersedWalls, MovingWalls, Placement, Shape, faces, hollows, nearest)
+from nsfds3.solver.motion import Motion
 
 
 SUPPORT = 45        # Points of the fluid used to extrapolate
+EDGES = 1.5         # Smallest radius of the edges of moving obstacles: calculations diverge after about 6,000 time steps if they are sharp
 CHUNK = 100_000     # Points treated at once
 
 
@@ -35,20 +38,19 @@ class Solid:
     - `center`: position of its center, in the coordinates of the grid
     - `angle`, `axis`: rotation around an axis that goes through this center, in degrees. The axis is z by default
     - `rounding`: radius of the edges of a box, or of a contour with a height. They are sharp by default
+    - `motion`: imposed motion of its center, and rotation around it. See :py:class:`nsfds3.solver.motion.Motion`
     """
 
     KINDS = ('sphere', 'ellipsoid', 'box', 'torus')
 
-    def __init__(self, values):
+    def __init__(self, values, file=None):
         self.values = values
         kinds = [name for name in (*self.KINDS, *(Shape.KINDS if 'height' in values else ())) if name in values]
         if len(kinds) != 1:
             raise ValueError("immersed: a shape must be given as {'sphere': 0.1, 'center': (0., 0., 0.)}, with one of: " + ', '.join(self.KINDS)
                              + ', or with `height` and one of: ' + ', '.join(Shape.KINDS))
-        self.kind, self.motion = kinds[0], None
+        self.kind = kinds[0]
         self.extruded = self.kind in Shape.KINDS
-        if values.get('motion') is not None:
-            raise ValueError('immersed: obstacles can only move in 2d')
         allowed = {self.kind, 'center', 'angle', 'axis', 'motion'} | ({'height'} if self.extruded else set()) | ({'rounding'} if self.extruded or self.kind == 'box' else set())
         if set(values) - allowed:
             raise ValueError(f'immersed: {", ".join(map(str, set(values) - allowed))} can not be used with {self.kind}')
@@ -77,6 +79,32 @@ class Solid:
             raise ValueError(f'immersed: rounding is too large for this {self.kind}')
         if self.kind == 'torus' and self.size[1] >= self.size[0]:
             raise ValueError('immersed: the ring of a torus must be larger than its section')
+        self.motion = Motion(values['motion'], file, 3) if values.get('motion') is not None else None
+
+    @property
+    def revolves(self):
+        """Report whether its rotation does not change its shape."""
+        if self.kind == 'sphere':
+            return True
+        axis = self.matrix.T @ self.motion.axis / np.linalg.norm(self.motion.axis)
+        return self.kind in ('circle', 'torus') and abs(axis[2]) > 1 - 1e-9
+
+    def pose(self, t, dt):
+        """Position (x, y, z, angle of `motion`) and its first and second derivatives, for each time: array of shape (3, 4, number of times). Angles are in radians."""
+        t = np.atleast_1d(t)
+        values = self.motion(t, dt) if self.motion else np.zeros((3, 4, len(t)))
+        values[0, :3] += self.center[:, None]
+        return values
+
+    def turned(self, angle):
+        """Axes of the obstacle after a rotation of `motion`, in radians: columns of a matrix."""
+        return rotation(self.motion.axis, np.degrees(angle)) @ self.matrix if self.motion and angle else self.matrix
+
+    def at(self, position):
+        """The same obstacle, fixed at another position (x, y, z, angle of `motion`)."""
+        other = copy.copy(self)
+        other.center, other.matrix, other.motion = np.array(position[:3]), self.turned(position[3]), None
+        return other
 
     def __getstate__(self):
         return self.__dict__ | ({'_contours': {}} if self.extruded else {})
@@ -201,6 +229,12 @@ class Solid:
             half = self.size[0] * np.hypot(along[:, 0], along[:, 1]) + self.size[1]
         return self.center - half, self.center + half
 
+    def radius(self, step):
+        """Largest distance between its center and its surface, in meters."""
+        if self.extruded:
+            return float(np.hypot(np.hypot(*self._contour(step)[:, :2].T).max() * step, self.height / 2))
+        return float(self.size.sum() if self.kind == 'torus' else np.linalg.norm(self.size) / 2 if self.kind == 'box' else self.size.max())
+
     def thickness(self, step):
         """Smallest thickness, and smallest distance between two faces of the surface through the fluid, in meters."""
         if self.extruded:
@@ -280,38 +314,77 @@ class SolidPlacement(Placement):
     def __init__(self, cfg, msh):
         self.shapes, self.step, self.problems, self.viscous = cfg.geo.immersed.shapes, min(msh.steps), [], cfg.sol.vsc
         self.c0 = cfg.tp._c0 if cfg.tp.norm else cfg.tp.c0
-        self.times, self.turns = np.zeros(1), [False] * len(self.shapes)
         if max(msh.steps) - self.step > 1e-6 * self.step:
+            self.times, self.turns = np.zeros(1), [False] * len(self.shapes)
             self._add('steps', 'steps must be the same along x, y and z')
             return
+        self._sample(np.arange(cfg.sol.nt + 1) * cfg.seconds, cfg.seconds)
         self.surfaces = [shape.surface(2 * self.step)[0] for shape in self.shapes]
-        self.points = [np.stack(shape.extent(self.step))[None] for shape in self.shapes]
+        self._surfaces = [(surface - shape.center) @ shape.matrix for surface, shape in zip(self.surfaces, self.shapes)]
         for n, shape in enumerate(self.shapes):
-            self._check_faces(n, *shape.thickness(self.step))
+            self._check_shape(n, shape)
             self._check_sides(n, shape, msh, cfg.geo.bc)
             self._check_boxes(n, shape, msh)
             for other in range(n):
                 self._check_pair(other, n)
 
-    @property
-    def advised(self):
-        return ADVISED
+    def _sample(self, t, dt):
+        """Positions to check. Here, `points` holds the smallest and the largest coordinates."""
+        self.radii = [shape.radius(self.step) for shape in self.shapes]
+        paths, distance = [shape.pose(t, dt) for shape in self.shapes], np.zeros(len(t))
+        self.speeds = [(np.linalg.norm(path[1, :3], axis=0) + radius * abs(path[1, 3])).max() for path, radius in zip(paths, self.radii)]
+        for path, radius in zip(paths, self.radii):
+            distance = np.maximum(distance, np.append(0, np.cumsum(np.linalg.norm(np.diff(path[0, :3]), axis=0) + radius * abs(np.diff(path[0, 3])))))
+        chosen = self._chosen(distance)
+        self.times, self.turns = t[chosen], [np.ptp(path[0, 3]) > 1e-9 and not shape.revolves for shape, path in zip(self.shapes, paths)]
+        self.paths, self.points = [path[0][:, chosen] for path in paths], []
+        for shape, path in zip(self.shapes, self.paths):
+            # Without rotation, the first position is only translated
+            if np.ptp(path[3]) > 1e-9:
+                self.points.append(np.array([shape.at(position).extent(self.step) for position in path.T]))
+            else:
+                self.points.append(np.stack(shape.extent(self.step)) + (path[:3] - shape.center[:, None]).T[:, None])
+
+    def _surface(self, n, k):
+        """Points of the surface of an obstacle at the k-th position."""
+        position = self.paths[n][:, k]
+        return self._surfaces[n] @ self.shapes[n].turned(position[3]).T + position[:3]
+
+    def _check_shape(self, n, shape):
+        self._check_speed(n)
+        needed = EDGES * self.step
+        if (shape.extruded or shape.kind == 'box') and shape.rounding < needed * (1 - 1e-9) and (self.turns[n] or np.ptp(self.paths[n][:3], axis=1).max() > 1e-9):
+            self._add('corners', f'{self._name(n)} moves, and its edges are too sharp: `rounding` must be at least {needed:.3g} m ({EDGES} grid steps)', n, needed=needed)
+        self._check_faces(n, *shape.thickness(self.step))
 
     def _check_boxes(self, n, shape, msh):
         margin = self._margin(n) * self.step
         for m, obstacle in enumerate(msh.obstacles, 1):
             low, high = np.array([(axis[a], axis[b]) for axis, (a, b) in zip((msh.x, msh.y, msh.z), obstacle.cn)]).T
-            gap = np.linalg.norm(np.maximum(np.maximum(low - self.surfaces[n], self.surfaces[n] - high), 0), axis=1).min()
-            if gap < margin or shape.distance((low + high) / 2, self.step) < 0:
-                self._add('grid', f'{self._name(n)} is too close to the obstacle {m} of the grid: {margin:.3g} m are needed ({self._margin(n)} grid steps)', n, time=0, obstacle=m, needed=margin)
+            apart = np.linalg.norm(np.maximum(np.maximum(low - self.points[n][:, 1], self.points[n][:, 0] - high), 0), axis=1)
+            for k in np.flatnonzero(apart < margin):
+                surface = self._surface(n, k)
+                gap = np.linalg.norm(np.maximum(np.maximum(low - surface, surface - high), 0), axis=1).min()
+                if gap < margin or shape.at(self.paths[n][:, k]).distance((low + high) / 2, self.step) < 0:
+                    self._add('grid', f'{self._name(n)} is too close to the obstacle {m} of the grid{self._when(k)}: {margin:.3g} m are needed ({self._margin(n)} grid steps)', n,
+                              time=self.times[k], obstacle=m, needed=margin)
+                    break
 
     def _check_pair(self, a, b):
-        needed = MARGIN * self.step
-        gap = min(self.shapes[i].distance(self.surfaces[j], self.step).min() for i, j in ((a, b), (b, a))) * self.step
-        if gap < needed:
-            distance = 'overlap' if gap <= 0 else f'are only {gap:.2g} m from each other'
-            self._add('obstacles', f'obstacles {a + 1} and {b + 1} {distance}: at least {MARGIN} grid steps are needed between two obstacles, {needed:.3g} m', a, b, time=0,
-                      found=max(gap, 0), needed=needed)
+        needed = (MARGIN + bool(self.shapes[a].motion or self.shapes[b].motion)) * self.step
+        gaps = np.linalg.norm(self.paths[a][:3] - self.paths[b][:3], axis=0) - self.radii[a] - self.radii[b]
+        close = np.flatnonzero(gaps < needed)
+        if not (self.shapes[a].motion or self.shapes[b].motion):
+            close = close[:1]
+        for k in close:
+            gaps[k] = min(self.shapes[i].at(self.paths[i][:, k]).distance(self._surface(j, k), self.step).min() for i, j in ((a, b), (b, a))) * self.step
+        close = close[gaps[close] < needed]
+        if len(close):
+            closest = close[gaps[close].argmin()]
+            overlap = gaps[close] <= 0
+            distance = f'overlap{self._when(close[overlap.argmax()])}' if overlap.any() else f'are only {gaps[closest]:.2g} m from each other{self._when(closest)}'
+            self._add('obstacles', f'obstacles {a + 1} and {b + 1} {distance}: at least {round(needed / self.step)} grid steps are needed between two obstacles, {needed:.3g} m', a, b,
+                      time=self.times[close[0]], found=max(gaps[closest], 0), needed=needed)
 
 
 def extrapolation(points, normal, position, inner):
@@ -424,6 +497,38 @@ class SolidWalls(ImmersedWalls):
             # No slip: the tangential velocity is zero at the wall too
             self.arrays |= {'wt': weights[0].copy(), 'wb': np.zeros_like(entropy), 'viscous': index(np.flatnonzero(close)), 'vc': np.minimum(gap, 4)[close],
                             **{f'v{name}': width[close] for name, width in zip('xyz', widths)}}
+
+
+class MovingSolidWalls(MovingWalls):
+    """Immersed walls in 3d, some of which move. See :py:class:`nsfds3.solver.immersed.MovingWalls`."""
+
+    PLACEMENT = SolidPlacement
+    KINDS = {'sphere': 0, 'ellipsoid': 0, 'box': 1, 'torus': 2}
+
+    def _origins(self, placement, msh):
+        axes = [np.asarray(axis) for axis in (msh.x, msh.y, msh.z)]
+        return [self._origin(points[0].mean(0), axes) for points in placement.points]
+
+    def _body(self, shape):
+        size = np.zeros(3)
+        size[:] = (shape.height, 0, 0) if shape.extruded else (*shape.size, 0) if shape.kind == 'torus' else shape.size
+        body = {'kind': self.KINDS.get(shape.kind, 3), 'size': size / self.step, 'rounding': 0 if shape.kind in ('sphere', 'ellipsoid', 'torus') else shape.rounding / self.step,
+                'radius': shape.radius(self.step) / self.step, 'moving': bool(shape.motion)}
+        return body | ({'section': self._section(shape._contour(self.step), TABLE + 2)} if shape.extruded else {})
+
+    def poses(self, it):
+        """Positions of the obstacles at the beginning and at the end of the iteration that follows `it`, for the solver."""
+        t, out = (it + np.arange(2)) * self.seconds, np.zeros((2, len(self.shapes), 24))
+        for i, shape in enumerate(self.shapes):
+            position, velocity, acceleration = shape.pose(t, self.seconds)
+            axis = shape.motion.axis / np.linalg.norm(shape.motion.axis) if shape.motion else np.zeros(3)
+            out[:, i, :3] = (position[:3] / self.step + np.array(self.origins[i])[:, None]).T
+            out[:, i, 3:12] = [shape.turned(angle).ravel() for angle in position[3]]
+            out[:, i, 12:15] = velocity[:3].T * self.scale
+            out[:, i, 15:18] = acceleration[:3].T * self.scale**2 * self.step
+            out[:, i, 18:21] = velocity[3][:, None] * self.scale * self.step * axis
+            out[:, i, 21:] = acceleration[3][:, None] * (self.scale * self.step)**2 * axis
+        return out
 
 
 def flow_around(cfg, msh, velocity):

@@ -50,7 +50,7 @@ from nsfds3.solver.atmosphere import AtmosphereDriver
 from nsfds3.solver.averages import Recorder
 from nsfds3.solver.flow import Driver
 from nsfds3.solver.immersed import ImmersedWalls, MovingWalls
-from nsfds3.solver.solids import SolidWalls
+from nsfds3.solver.solids import MovingSolidWalls, SolidWalls
 from nsfds3.solver.jet import JetDriver
 from nsfds3.solver.les import Budget
 from nsfds3.solver.relaxation import Relaxation
@@ -129,7 +129,7 @@ class FDTD:
         if cfg.geo.immersed and not hasattr(cfdtd.cFdtd2d if msh.ndim == 2 else cfdtd.cFdtd3d, 'set_immersed'):
             raise RuntimeError('immersed: a more recent version of libfds is needed')
 
-        if cfg.geo.immersed.moving and not hasattr(cfdtd.cFdtd2d, 'set_moving'):
+        if cfg.geo.immersed.moving and not hasattr(cfdtd.cFdtd2d if msh.ndim == 2 else cfdtd.cFdtd3d, 'set_moving'):
             raise RuntimeError('immersed (motion): a more recent version of libfds is needed')
 
         self._check_filter()
@@ -185,7 +185,7 @@ class FDTD:
         self.cfg.geo.immersed.check(self.cfg)
         self.msh.outlines, self.msh.solids = self.cfg.geo.outlines, self.cfg.geo.solids
         if self.cfg.geo.immersed.moving:
-            return MovingWalls(self.cfg, self.msh, self.csolver, self.cfg.sol.itmax if self.ics.has_old_fields else 0)
+            return (MovingSolidWalls if self.msh.ndim == 3 else MovingWalls)(self.cfg, self.msh, self.csolver, self.cfg.sol.itmax if self.ics.has_old_fields else 0)
         walls = (SolidWalls if self.msh.ndim == 3 else ImmersedWalls)(self.cfg, self.msh)
         for probe in self.cfg.prb if self.cfg.prb else ():
             if not walls.fluid[tuple(probe)]:

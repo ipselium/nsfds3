@@ -4,7 +4,7 @@ Immersed walls
 
 .. note::
 
-   Fixed and moving obstacles are available in nsfds3 in two dimensions, and fixed ones in three dimensions, with or without viscosity: see `Use in nsfds3`_,
+   Fixed and moving obstacles are available in nsfds3 in two and three dimensions, with or without viscosity: see `Use in nsfds3`_,
    `Three dimensions`_, `Viscosity`_ and `Moving obstacles`_. The study that follows was made with a separate program, without viscosity.
 
 The aim is to place in a cartesian grid an object whose surface does not coincide with the grid points, then to let it move. In such *immersed boundary*
@@ -128,7 +128,7 @@ iteration takes 20 % longer on one core. On 4 cores, 23 to 50 % were measured, o
 Three dimensions
 ================
 
-The same option describes fixed obstacles in a 3d grid. `center` has 3 values::
+The same option describes obstacles in a 3d grid. `center` has 3 values::
 
    [geometry]
    immersed = [
@@ -147,7 +147,8 @@ The same option describes fixed obstacles in a 3d grid. `center` has 3 values::
 `angle` is the rotation in degrees around `axis`, which goes through `center` and is z by default. `nsfds3 show grid` checks the positions and draws the obstacles in 3d. In results and
 movies, they are drawn in the three planes that are shown; choose these planes with `-s` (`-s 80 68 68` for instance). The example *Solid obstacles in 3d* of the page :doc:`acoustics_examples` uses three shapes.
 
-The conditions are those of the two-dimensional case: 11 points around the obstacles (16 with viscosity), 5 points of thickness. **Obstacles cannot move in 3d.**
+The conditions are those of the two-dimensional case: 11 points around the obstacles (16 with viscosity), 5 points of thickness. Obstacles can move too: see
+:ref:`Moving obstacles in 3d <moving_solids>`.
 
 **What changes.** The surface is described by the distance to it, whose slope is the normal. The tangential velocity is a vector and the curvature of the wall a tensor
 :math:`\mathbf{K}`: the slope of the pressure is :math:`\rho\, \mathbf{u} \cdot \mathbf{K} \cdot \mathbf{u}`. The polynomials of order 2 have 10 coefficients, fitted to 45 points of the fluid.
@@ -386,6 +387,46 @@ amplitude :math:`10^{-3}` of an initial wave: its change stays below 1 % of it f
 
 **Cost.** For the example *Moving obstacles* (521 x 321 points, 3 obstacles), an iteration takes about 70 % longer than without obstacle, on 1 or 4 cores. It was measured on
 a computer busy with other calculations: this value is not accurate.
+
+
+.. _moving_solids:
+
+Moving obstacles in 3d
+======================
+
+The key `motion` is the same, with 3 values for `velocity` and `amplitude`, and an `axis` for `rotation` and `swing`::
+
+   [geometry]
+   immersed = [
+       {'sphere': 0.06, 'center': (-0.4, 0., 0.), 'motion': {'amplitude': (0.002, 0., 0.), 'frequency': 2145.}},
+       {'sphere': 0.08, 'center': (-0.1, -0.25, 0.), 'motion': {'velocity': (0., 30., 0.), 'start': 0.003}},
+       {'torus': (0.16, 0.055), 'center': (0.34, 0., 0.), 'angle': 90, 'axis': (0, 1, 0),
+        'motion': {'rotation': 8000., 'axis': (0, 1, 0), 'start': 0.003}},
+       ]
+
+- the `axis` of the motion goes through the `center` of the obstacle, and is z by default. It is fixed, and it is not the `axis` of the initial `angle`;
+- a python function returns (x, y, z), or (x, y, z, angle) for a rotation around z.
+
+The conditions are those of the two-dimensional case, and the edges of a box or of a contour that moves must have a `rounding` of at least 1.5 grid steps. A cylinder that only turns around its own axis
+can have sharp edges, because its shape does not change.
+`nsfds3 show grid` draws in blue the paths of the centers, and the last positions with dashed lines. The example *Moving obstacles in 3d* of the page :doc:`acoustics_examples` uses these three motions.
+
+**What changes.** There are many more points close to the walls than in 2d. The points used by the schemes are chosen once by time step, and their coefficients are computed at its beginning and
+at its end only: they are linear in between. The balance of mass and energy uses the part of each cell of the grid that is in the fluid.
+
+**Accuracy without viscosity.** Sound of a sphere that moves by 0.3 grid step and comes back, compared to the exact solution for small motions: 16.5 % with 10 points per wavelength at the peak of
+its spectrum, and 3.7 % with 20. With 1.5 grid steps, it is 23 % and 9 %. The sound scattered by an obstacle whose motion is imperceptible differs by 1 to 2 % from that of the same fixed
+obstacle: a few points used to extrapolate are not the same. These errors were measured with a prototype, whose method is the same.
+
+**Accuracy with viscosity.** Drag coefficient of a sphere that moves in a fluid at rest, at a Reynolds number of 40 and a Mach number of 0.25, with 8 points per diameter: 1.96 after 8 diameters, still
+decreasing slowly. It is 1.93 for the fixed sphere in a uniform flow with the same resolution, and the usual value is 1.79.
+
+**Stability.** Closed box, obstacle that oscillates by 3 grid steps during 8,000 time steps without viscosity: calculations are stable for a sphere and for boxes whose edges have a radius of 1.5 and
+3 grid steps. With sharp edges, they diverge after more than 4,000 time steps. This is why `rounding` is required. The change of the mean density is less than 2 % of the amplitude :math:`10^{-3}` of
+an initial wave, and 5 % for a thin plate that turns.
+
+**Cost.** An iteration takes 10 to 30 % longer than without obstacle for a sphere or a box of 30 points in 100 x 100 x 100 points on 4 cores, and about 40 % on one core. It was measured on a computer
+busy with other calculations: this value is not accurate.
 
 
 Choice of the method
