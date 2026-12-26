@@ -141,7 +141,7 @@ class Solver:
 
     def __init__(self, vsc=True, cpt=True, vrt=True, flt=True,
                  xnu_n=0.4, xnu_0=0.01, nt=50, ns=10, cfl=0.5,
-                 save=True, save_p=True, nan_check=False, resume=False, timings=False, iso=False,
+                 save=True, save_p=True, nan_check=True, resume=False, timings=False, iso=False,
                  flt_ld=False, losses=False, les=False):
 
         self.vsc = vsc
@@ -826,7 +826,7 @@ class CfgSetup:
 
         [solver]
         timings                     -> self.sol.timings = False
-        nan_check                   -> self.sol.nan_check = False
+        nan_check                   -> self.sol.nan_check = True
         resume                      -> self.sol.resume = False
         viscous fluxes              -> self.sol.vsc = True
         isothermal walls            -> self.sol.iso = False
@@ -1224,7 +1224,7 @@ class CfgSetup:
                           save=CFG_SOL.getboolean('save fields', True),
                           save_p=CFG_SOL.getboolean('save pressure', True),
                           timings=CFG_SOL.getboolean('timings', False),
-                          nan_check=CFG_SOL.getboolean('nan_check', False),
+                          nan_check=CFG_SOL.getboolean('nan_check', True),
                           resume=CFG_SOL.getboolean('resume', False),
                           iso=CFG_SOL.getboolean('isothermal walls', False),
                           losses=CFG_SOL.getboolean('wall losses', False),

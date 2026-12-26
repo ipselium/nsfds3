@@ -33,6 +33,7 @@ Next version (not released yet)
 - The grid can be deduced from the size of the domain in meters and from the highest frequency (`size`, `frequency`, `points per wavelength`), sources and probes can be given in
   meters (`positions`), and the duration in seconds (`duration`). See :doc:`tuto_config_file`.
 - `nsfds3 show grid` draws the immersed obstacles, their trajectories, and everything that is wrong with their positions.
+- A simulation that diverges now stops by itself, and NaN are no longer saved (`nan_check` is True by default).
 - New option `obstacles`: obstacles can be described in the configuration file, without python file.
 - The faces of an `Obstacle` created without `bc` are now walls (`W`), as documented. Nothing was imposed on them, and the simulation diverged.
 - The number of threads never exceeds `OMP_NUM_THREADS`, nor the number of processors given to the process (`taskset`, slurm...).

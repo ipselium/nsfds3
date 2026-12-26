@@ -45,9 +45,9 @@ The main options are:
 
 These options take precedence over the values of the configuration file.
 
-If `nan_check = True` in the configuration file, the simulation stops as soon as a
-NaN is found when the fields are saved (every `ns` iterations). The iteration and the
-position of the NaN are displayed, and the exit code is 1.
+If the simulation diverges, it stops, even in quiet mode. NaN are searched every 10 iterations, and before
+each save: they are never saved, and the previous results are kept. The iteration and the position of the
+NaN are displayed, and the exit code is 1. `nan_check = False` in the configuration file disables this.
 
 Resume a simulation
 -------------------

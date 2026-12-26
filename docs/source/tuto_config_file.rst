@@ -102,7 +102,7 @@ This file can contain the following entries.
    [solver]
    resume = True|False               # Whether or not to resume a computation
    timings = True|False              # Display timing detail
-   nan_check = True|False            # Stop the simulation if NaN are encountered
+   nan_check = True|False            # Stop the simulation if it diverges (True by default)
    nt = 500                          # Number of time iterations
    ns = 10                           # Field saving frequency
    cfl = 0.5                         # Courant–Friedrichs–Lewy number

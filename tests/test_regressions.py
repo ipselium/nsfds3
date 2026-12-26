@@ -2260,13 +2260,43 @@ class NanAndResidual(unittest.TestCase):
         for shape in ((48, 40), (24, 24, 24)):
             n = len(shape)
             cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps={(1., ) * n}\nbc={"WW" * n}\n'
-                           '[solver]\nnt=100\nns=10\nnan_check=True\n[files]\noverwrite=True\n[sources]\non=False\n')
+                           '[solver]\nnt=100\nns=25\n[files]\noverwrite=True\n[sources]\non=False\n')
             fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
             fdtd.csolver.re[(12, ) * n] = np.nan
             with self.assertRaises(SystemExit) as error:
                 fdtd.run()
             self.assertEqual(error.exception.code, 1)
             self.assertEqual(cfg.sol.it, 10)
+
+    def test_nan_are_not_saved(self):
+        # The simulation can be resumed from the last valid fields, except without `save fields`
+        for save, itmax in ((True, 25), (False, 0)):
+            cfg = make_cfg('[geometry]\nshape=(48, 40)\nsteps=(1., 1.)\nbc=WWWW\n[files]\noverwrite=True\n[sources]\non=False\n'
+                           f'[solver]\nnt=100\nns=25\nsave fields={save}\n')
+            fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
+            update = fdtd._p_update_probes
+
+            def diverge():
+                update()
+                if cfg.sol.it == 42:
+                    fdtd.csolver.re[12, 12] = np.nan
+            fdtd._p_update_probes = diverge
+            with self.assertRaises(SystemExit):
+                fdtd.run()
+            self.assertEqual(cfg.sol.it, 50)
+            with h5py.File(cfg.files.data_path, 'r') as file:
+                self.assertEqual(file.attrs['itmax'], itmax)
+                self.assertIn('p_it25', file)
+                self.assertFalse([name for name in file if name.endswith('_it50')])
+                self.assertTrue(all(np.isfinite(file[name][()]).all() for name in file if '_it' in name))
+
+    def test_nan_check_can_be_disabled(self):
+        cfg = make_cfg('[geometry]\nshape=(48, 40)\nsteps=(1., 1.)\nbc=WWWW\n[files]\noverwrite=True\n[sources]\non=False\n'
+                       '[solver]\nnt=20\nns=10\nnan_check=False\n')
+        fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
+        fdtd.csolver.re[12, 12] = np.nan
+        fdtd.run()
+        self.assertEqual(cfg.sol.it, 20)
 
     def test_residual(self):
         for shape in ((48, 40), (24, 22, 20)):

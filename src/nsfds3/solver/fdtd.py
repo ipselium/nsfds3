@@ -75,7 +75,7 @@ class FDTD:
     overwrite: bool
         If True, automatically overwrite files
     nan_check: bool
-        If True, exit simulation when nan are encountered. This option may degrade computation time.
+        If True (default), exit simulation when nan are encountered. The fields that contain them are not saved.
 
     Notes
     -----
@@ -138,6 +138,7 @@ class FDTD:
 
         # Initialize timer
         self._timings = {}
+        self._diverged = False
 
         # Initialize sources (boundaries and domain)
         time = numpy.linspace(0, cfg.sol.nt * cfg.dt, cfg.sol.nt + 1)
@@ -286,8 +287,6 @@ class FDTD:
     def _log(self):
         """Display informations about the simulation."""
 
-        res = None
-
         if self.timings:
             desc, time_per_iteration = misc.unload_timings(self._timings)
             if not self.quiet:
@@ -298,14 +297,17 @@ class FDTD:
                 print(Panel(txt))
                 print(f"{desc}")
 
-        if self.nan_check:
-            if res is None:
-                res = self.csolver.residual()
-            if not numpy.isfinite(res):
-                loc = numpy.argwhere(~numpy.isfinite(self.csolver.p))
-                loc = f' at {tuple(int(i) for i in loc[0])}' if len(loc) else ''
-                print(f'[bold bright_magenta]NaN encountered{loc} (iteration {self.cfg.sol.it}) : exiting simulation')
-                sys.exit(1)
+    def _check_nan(self, period=10):
+        """Exit if the simulation has diverged. Must be called before saving: previous saves are kept, and the last fields are not saved."""
+        it = self.cfg.sol.it
+        if not self.nan_check or (it % period and it % self.cfg.sol.ns and it != self.cfg.sol.nt) or numpy.isfinite(self.csolver.residual()):
+            return
+        self._diverged = True
+        loc = numpy.argwhere(~numpy.isfinite(self.csolver.p))
+        loc = f' at {tuple(int(i) for i in loc[0])}' if len(loc) else ''
+        print(f'[bold bright_magenta]Simulation has diverged: NaN encountered{loc} (iteration {it}, t = {it * self.cfg.dt:.4g} s) : exiting simulation.\n'
+              'Results of the previous iterations are kept. The time step may be too large (`cfl`), or the filters too weak.')
+        sys.exit(1)
 
     def run(self):
         """Run simulation."""
@@ -328,6 +330,7 @@ class FDTD:
                 if measure:
                     self.budget.add('capture')
                 self._relaxation()
+                self._check_nan()
                 self._vorticity()
                 self._averages()
                 if self.atmosphere:
@@ -353,7 +356,7 @@ class FDTD:
         finally:
             # Save at least the last fields in case of resume
             try:
-                if not self.cfg.sol.save:
+                if not self.cfg.sol.save and not self._diverged:
                     self._save_last_fields()
             finally:
                 try:
