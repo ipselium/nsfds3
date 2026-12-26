@@ -424,7 +424,12 @@ decreasing slowly. It is 1.93 for the fixed sphere in a uniform flow with the sa
 **Stability.** Closed box, obstacle that oscillates by 3 grid steps during 8,000 time steps without viscosity: calculations are stable for a sphere and for boxes whose edges have a radius of 1.5 and
 3 grid steps. With sharp edges, they diverge after more than 4,000 time steps. This is why `rounding` is required. The change of the mean density is less than 2 % of the amplitude :math:`10^{-3}` of
 an initial wave, and 5 % for a thin plate that turns. The mean pressure increases slowly: after 8,000 time steps, by 18 % of
-the pressure amplitude of this wave with edges of 1.5 grid steps, 10 % for the sphere and 7 % with edges of 3 grid steps. Part of it may be the work of the obstacle on the fluid: it was not separated. Longer calculations in a closed box were not tested.
+the pressure amplitude of this wave with edges of 1.5 grid steps, 10 % for the sphere and 7 % with edges of 3 grid steps. Longer calculations in a closed box were not tested.
+
+This increase comes from the motion of the obstacle: it is the same for the sphere without the initial wave. Over 6 periods of oscillation or a little less, the energy of the fluid follows the work of
+the pressure on the moving wall, to about 2 % of the wave amplitude at most on the 3 obstacles, but the correction of the solver imposes this balance. With a pressure extrapolated from the fluid, the
+work is 1.7 to 2.8 times larger at the end. This gap decreases when the grid is 1.5 times finer. The increase itself is then smaller by about one third for the sphere, so a part of it is
+numerical, and does not decrease for the two boxes.
 
 **Cost.** An iteration takes 10 to 30 % longer than without obstacle for a sphere or a box of 30 points in 100 x 100 x 100 points on 4 cores, and about 40 % on one core. It was measured on a computer
 busy with other calculations: this value is not accurate.
