@@ -45,7 +45,7 @@ from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 from rich.progress import track
 from rich import print
-from nsfds3.utils.data import Hdf5Wrapper, FieldWrapper, parse_decimate, probe_positions, closest_index
+from nsfds3.utils.data import Hdf5Wrapper, FieldWrapper, Planes, parse_decimate, probe_positions, closest_index
 from nsfds3.graphics.utils import MidPointNorm, cmap_jet, cmap_mask, dict_update, fig_scale
 from libfds.cfdtd import cFdtd2d, cFdtd3d
 
@@ -61,7 +61,7 @@ def _get_norm(var, vmin, vmax):
     """Return norm centered on 0, or on the median value for fields that do not change sign (rho, e, ...)."""
     midpoint = 0
     if vmin > 0 or vmax < 0:
-        median = float(_np.nanmedian(var))
+        median = float(_np.nanmedian(var.values if isinstance(var, Planes) else var))
         midpoint = median if vmin < median < vmax else (vmin + vmax) / 2
     return MidPointNorm(vmin=vmin, vmax=vmax, midpoint=midpoint)
 
@@ -596,6 +596,10 @@ class MPLViewer(MeshViewer):
 
         return fig, im
 
+    def _planes(self, var):
+        """Planes to show, from a complete 3d field if they have not been read alone."""
+        return var if isinstance(var, Planes) else Planes.cut(var, (self.i_zy, self.i_xz, self.i_xy))
+
     def _fields3d(self, var, norm, decimate=None, **kwargs):
         """Show 3d results."""
 
@@ -605,9 +609,10 @@ class MPLViewer(MeshViewer):
 
         # Fill figure
         dx, dy, dz = parse_decimate(decimate, 3)
-        ims.append(ax_xy.pcolorfast(self.x[::dx, ::dy, self.i_xy], self.y[::dx, ::dy, self.i_xy], var[::dx, ::dy, :][:-1, :-1, self.i_xy], cmap=cmap, norm=norm))
-        ims.append(ax_xz.pcolorfast(self.x[::dx, self.i_xz, ::dz], self.z[::dx, self.i_xz, ::dz], var[::dx, :, ::dz][:-1, self.i_xz, :-1], cmap=cmap, norm=norm))
-        ims.append(ax_zy.pcolorfast(self.z[self.i_zy, ::dy, ::dz], self.y[self.i_zy, ::dy, ::dz], var[:, ::dy, ::dz][self.i_zy, :-1, :-1], cmap=cmap, norm=norm))
+        xy, xz, zy = self._planes(var)
+        ims.append(ax_xy.pcolorfast(self.x[::dx, ::dy, self.i_xy], self.y[::dx, ::dy, self.i_xy], xy[::dx, ::dy][:-1, :-1], cmap=cmap, norm=norm))
+        ims.append(ax_xz.pcolorfast(self.x[::dx, self.i_xz, ::dz], self.z[::dx, self.i_xz, ::dz], xz[::dx, ::dz][:-1, :-1], cmap=cmap, norm=norm))
+        ims.append(ax_zy.pcolorfast(self.z[self.i_zy, ::dy, ::dz], self.y[self.i_zy, ::dy, ::dz], zy[::dy, ::dz][:-1, :-1], cmap=cmap, norm=norm))
 
         # Colorbar
         fig.colorbar(ims[0], cax=ax_bar, ticks=_get_ticks(norm))
@@ -671,8 +676,10 @@ class MPLViewer(MeshViewer):
         # Create Iterator and make 1st frame
         print('Searching reference...')
         ti = time.perf_counter()
-        data = self.data.get_iterator(view=view, nt=nt)
-        vmin, vmax = self.data.reference(view=view, ref=ref, decimate=decimate, maxref=maxref)
+        # In 3d, only the planes of the movie are read
+        planes = self._get_slices(kwargs.get('slices')) if self.msh.ndim == 3 else None
+        data = self.data.get_iterator(view=view, nt=nt, planes=planes)
+        vmin, vmax = self.data.reference(view=view, ref=ref, decimate=decimate, maxref=maxref, planes=planes)
         print(f'Done in {time.perf_counter() - ti:.2f} s')
         i, var = next(data)
         norm = _get_norm(var, vmin, vmax)
@@ -692,14 +699,15 @@ class MPLViewer(MeshViewer):
                 offset = self.data.offset(i)
                 moved = f', x + {offset:.4g} m' if offset else ''
                 if self.msh.ndim == 3:
+                    xy, xz, zy = self._planes(var)
                     if isinstance(im[0], PcolorImage):    # Pcolorimage object if non-rectangle mesh elements
-                        im[0].set_data(self.x[::dx, ::dy, :], self.y[::dx, ::dy, :], var[::dx, ::dy, :][:-1, :-1, self.i_xy])
-                        im[1].set_data(self.x[::dx, :, ::dz], self.z[::dx, :, ::dz], var[::dx, :, ::dz][:-1, self.i_xz, :-1])
-                        im[2].set_data(self.z[:, ::dy, ::dz], self.y[:, ::dy, ::dz], var[:, ::dy, ::dz][self.i_zy, :-1, :-1])
+                        im[0].set_data(self.x[::dx, ::dy, :], self.y[::dx, ::dy, :], xy[::dx, ::dy][:-1, :-1])
+                        im[1].set_data(self.x[::dx, :, ::dz], self.z[::dx, :, ::dz], xz[::dx, ::dz][:-1, :-1])
+                        im[2].set_data(self.z[:, ::dy, ::dz], self.y[:, ::dy, ::dz], zy[::dy, ::dz][:-1, :-1])
                     else:                                 # AxesImage otherwise
-                        im[0].set_array(var[::dx, ::dy, :][:-1, :-1, self.i_xy])
-                        im[1].set_array(var[::dx, :, ::dz][:-1, self.i_xz, :-1])
-                        im[2].set_array(var[:, ::dy, ::dz][self.i_zy, :-1, :-1])
+                        im[0].set_array(xy[::dx, ::dy][:-1, :-1])
+                        im[1].set_array(xz[::dx, ::dz][:-1, :-1])
+                        im[2].set_array(zy[::dy, ::dz][:-1, :-1])
                     axes[1].set_title(metadata['var'] + f' (n={i})' + moved)
                 else:
                     im.set_array(var.T[::dx, ::dy][:-1, :-1])

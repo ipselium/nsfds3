@@ -2627,6 +2627,27 @@ class Graphics(unittest.TestCase):
 
     def test_slices_from_the_command_line(self):
         from nsfds3 import main
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'ffmpeg is needed')
+    def test_movie_only_reads_its_planes(self):
+        from nsfds3.graphics.graphics import _get_norm
+        from nsfds3.utils.data import Planes
+        cfg, _ = self.cases[1]
+        where = [5, 0, 3]
+        with MPLViewer(cfg) as viewer:
+            data = viewer.data
+            for view in ('p', 'rho', 'e', 'vx', 'vz', 'wx'):
+                full = Planes.cut(data.get(view=view, iteration=20), where)
+                for plane, expected in zip(data.get(view=view, iteration=20, planes=where), full):
+                    np.testing.assert_array_equal(plane, expected)
+                self.assertEqual(data.reference(view=view, ref=20, planes=where), (full.values.min(), full.values.max()))
+            with mock.patch.object(data, '_get', wraps=data._get) as read:
+                viewer.movie(view='p', dpi=40, slices=where)
+            self.assertTrue(read.call_args_list)
+            self.assertTrue(all(len(call.args) == 3 for call in read.call_args_list))
+            # Complete fields are still accepted
+            _, images = viewer._frame(data.get(view='p', iteration=20), _get_norm(data.get(view='p', iteration=20), -1, 1), slices=where)
+            np.testing.assert_array_equal(np.asarray(images[2].get_array()).ravel(), data.get(view='p', iteration=20)[5, :-1, :-1].ravel())
+
         cfg, msh = self.cases[1]
         for command, method in (('show', 'show'), ('make', 'movie')):
             for given, expected in ((['-s', '5', '0', '3'], [5, 0, 3]), ([], None)):

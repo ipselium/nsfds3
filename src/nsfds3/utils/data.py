@@ -220,6 +220,21 @@ def check_view(view, volumic=True, vorticity=True):
     return view
 
 
+class Planes(tuple):
+    """Planes (xy, xz, zy) of a 3d field that go through the point (i, j, k)."""
+
+    @classmethod
+    def cut(cls, var, index):
+        """Take the planes in a complete field."""
+        i, j, k = index
+        return cls((var[:, :, k], var[:, j, :], var[i, :, :]))
+
+    @property
+    def values(self):
+        """Values of all planes, in a 1d array."""
+        return _np.concatenate([plane.ravel() for plane in self])
+
+
 class DataIterator:
     """Data Generator. This class is not intended for direct use.
     Use Hdf5Wrapper.get_iterator() method instead.
@@ -234,15 +249,18 @@ class DataIterator:
         Maximum number of time iterations to consider.
     step:
         Final iterator contains only 1 dataset over step.
+    planes: tuple
+        Only read the planes that go through this point (3d only).
     """
 
-    def __init__(self, data, view=('p'), nt=None, step=1):
+    def __init__(self, data, view=('p'), nt=None, step=1, planes=None):
 
         if not isinstance(data, Hdf5Wrapper):
             raise ValueError('Hdf5Wrapper instance expected')
 
         self.data = data
         self.step = max(1, step)
+        self.planes = planes
 
         if not isinstance(view, (tuple, list)):
             view = (view, )
@@ -268,7 +286,7 @@ class DataIterator:
         try:
             tmp = [self.icur, ]
             for var in self.view:
-                tmp.append(self.data.get(view=var, iteration=self.icur))
+                tmp.append(self.data.get(view=var, iteration=self.icur, **({'planes': self.planes} if self.planes else {})))
 
             self.icur += self.ns * self.step
 
@@ -321,7 +339,7 @@ class Hdf5Wrapper:
     def __exit__(self, mtype, value, traceback):
         self.close()
 
-    def get_iterator(self, view=('p'), nt=None, step=1):
+    def get_iterator(self, view=('p'), nt=None, step=1, planes=None):
         """Return a Iterator for view(s) until nt.
 
         Parameters
@@ -332,12 +350,14 @@ class Hdf5Wrapper:
             Maximum number of time iterations to consider.
         step:
             Take only 1 dataset over step.
+        planes: tuple
+            Only read the planes that go through this point (3d only).
 
         Return
         ------
         DataIterator
         """
-        return DataIterator(self, view=view, nt=nt, step=step)
+        return DataIterator(self, view=view, nt=nt, step=step, planes=planes)
 
     @staticmethod
     def get_data(fname):
@@ -367,7 +387,7 @@ class Hdf5Wrapper:
             print('You must provide a valid hdf5 file')
             sys.exit(1)
 
-    def reference(self, view='p', ref=None, nt=None, decimate=None, maxref=100):
+    def reference(self, view='p', ref=None, nt=None, decimate=None, maxref=100, planes=None):
         """Generate the references for min/max colormap values.
 
         Parameters
@@ -382,6 +402,8 @@ class Hdf5Wrapper:
             Decimation factor for each direction, default to None.
         maxref: int
             Take maxref reference linearly spaced over all datasets'.
+        planes: tuple
+            Only consider the planes that go through this point (3d only).
 
         Returns
         -------
@@ -403,21 +425,24 @@ class Hdf5Wrapper:
         nt = nt if nt is not None else self.nt
 
         if ref is None or ref == 'auto':
-            ref = self._autoref(view=view, nt=nt, decimate=decimate, maxref=maxref)
+            ref = self._autoref(view=view, nt=nt, decimate=decimate, maxref=maxref, planes=planes)
+
+        def get(iteration):
+            return self.get(view=view, iteration=iteration, planes=planes).values if planes else self.get(view=view, iteration=iteration)
 
         if isinstance(ref, int):
             iteration = closest_index(ref, self.ns, nt)
-            var = self.get(view=view, iteration=iteration)
+            var = get(iteration)
             return _np.nanmin(var), _np.nanmax(var)
 
         if isinstance(ref, tuple):
             iteration_min = closest_index(ref[0], self.ns, nt)
             iteration_max = closest_index(ref[1], self.ns, nt)
-            varmin = self.get(view=view, iteration=iteration_min)
-            varmax = self.get(view=view, iteration=iteration_max)
+            varmin = get(iteration_min)
+            varmax = get(iteration_max)
             return _np.nanmin(varmin), _np.nanmax(varmax)
 
-    def _autoref(self, view='p', nt=None, decimate=None, maxref=100):
+    def _autoref(self, view='p', nt=None, decimate=None, maxref=100, planes=None):
         """Search minimum and maximum value indices of the view.
 
         Parameter
@@ -430,6 +455,8 @@ class Hdf5Wrapper:
             Decimation factor for each direction, default to None.
         maxref: int
             Take maxref reference linearly spaced over all datasets'.
+        planes: tuple
+            Only consider the planes that go through this point (3d only).
 
         Returns
         -------
@@ -450,8 +477,9 @@ class Hdf5Wrapper:
             dx, dy = parse_decimate(decimate, 2)
             slices = slice(None, None, dx), slice(None, None, dy)
 
-        var = self.get_iterator(view=(view, ), nt=nt, step=step)
-        mins, maxs = _np.array([(v[*slices].max(), v[*slices].min()) for _, v in var]).T
+        var = self.get_iterator(view=(view, ), nt=nt, step=step, planes=planes)
+        var = (v.values if planes else v[*slices] for _, v in var)
+        mins, maxs = _np.array([(v.max(), v.min()) for v in var]).T
 
         refmax = abs(maxs - maxs.mean()).argmin() * self.ns * step
         refmin = abs(mins - mins.mean()).argmin() * self.ns * step
@@ -468,8 +496,24 @@ class Hdf5Wrapper:
         print('datasets: ', *datasets)
         print('attrs: ', *list(self.data.attrs))
 
-    def get(self, view='p', iteration=0):
-        """Get data of the specified view at the given iteration."""
+    def get(self, view='p', iteration=0, planes=None):
+        """Get data of the specified view at the given iteration.
+
+        In 3d, if a point `planes` is given, only read the :py:class:`Planes` that go through it.
+        """
+        if not planes:
+            return self._get(view, iteration)
+
+        # One dimension of length 1 remains: formulas are those of a 3d field
+        out = []
+        for axis in (2, 1, 0):
+            where = [slice(None)] * 3
+            where[axis] = slice(int(planes[axis]), int(planes[axis]) + 1)
+            out.append(self._get(view, iteration, tuple(where)).squeeze(axis))
+        return Planes(out)
+
+    def _get(self, view, iteration, where=(Ellipsis, )):
+        """Read a part of the field."""
         iteration = closest_index(iteration, self.ns, self.nt)
         view = check_view(view, self.volumic, self.vorticity)
 
@@ -477,34 +521,34 @@ class Hdf5Wrapper:
             # Acoustic pressure divided by the square root of the static density
             if 'static_r' not in self.data:
                 raise ValueError('phi is only available with a stratified atmosphere')
-            p = self.get('p', iteration)
-            density = self.data['static_r'][...]
+            p = self._get('p', iteration, where)
+            density = self.data['static_r'][where[-1]]
             return p / _np.sqrt(density if self.volumic else density[:, None])
 
         if view == 'p' and self.data.get('p_it0'):
-            return (self.data[f"p_it{iteration}"][...]).transpose(self.T) - self.p0
+            return (self.data[f"p_it{iteration}"][where]).transpose(self.T) - self.p0
 
         elif view == 'p' and not self.data.get('p_it0'):
-            r = self.data[f"r_it{iteration}"][...]
-            ru = self.data[f"ru_it{iteration}"][...]
-            rv = self.data[f"rv_it{iteration}"][...]
-            re = self.data[f"re_it{iteration}"][...]
+            r = self.data[f"r_it{iteration}"][where]
+            ru = self.data[f"ru_it{iteration}"][where]
+            rv = self.data[f"rv_it{iteration}"][where]
+            re = self.data[f"re_it{iteration}"][where]
             if self.volumic:
-                rw = self.data[f"rw_it{iteration}"][...]
+                rw = self.data[f"rw_it{iteration}"][where]
             else:
                 rw = None
             p = get_pressure(r=r, ru=ru, rv=rv, rw=rw, re=re, gamma=self.gamma)
             if 'static_p' in self.data:
-                p -= self.data['static_p'][...]
+                p -= self.data['static_p'][where[-1]]
             return p.transpose(self.T) - self.p0
 
         elif view in ['vx', 'vy', 'vz', 'e']:
-            v = self.data[f"{VIEWS[view]}_it{iteration}"][...]
-            r = self.data[f"r_it{iteration}"][...]
+            v = self.data[f"{VIEWS[view]}_it{iteration}"][where]
+            r = self.data[f"r_it{iteration}"][where]
             return (v / r).transpose(self.T)
 
         elif view in ['r', 'ru', 'rv', 'rw', 're', 'wx', 'wy', 'wz']:
-            return (self.data[f"{view}_it{iteration}"][...]).transpose(self.T)
+            return (self.data[f"{view}_it{iteration}"][where]).transpose(self.T)
 
     def offset(self, iteration=0):
         """Distance travelled along x by the domain, if it follows the wave [m]."""
