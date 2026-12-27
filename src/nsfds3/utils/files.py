@@ -41,6 +41,10 @@ from nsfds3.utils.data import Hdf5Wrapper as _Hdf5Wrapper
 _EXTENSIONS = ('.hdf5', '.h5', '.cfg', '.msh', '.conf')
 
 
+# Errors raised by the files of a simulation that has been killed, or made with another version
+UNREADABLE = (OSError, KeyError, EOFError, AttributeError, ImportError, pickle.UnpicklingError)
+
+
 def set_extension(path, ext):
     """Return path with the extension ext. A dot in the name is not taken for an extension ('run_0.5' -> 'run_0.5.hdf5')."""
     path = pathlib.Path(path)
@@ -111,7 +115,7 @@ def mkdir(directory, verbose=False):
         directory = pathlib.Path(directory)
 
     if not directory.is_dir():
-        directory.mkdir()
+        directory.mkdir(parents=True, exist_ok=True)
         if verbose:
             print(f"Create directory : {directory}")
             time.sleep(0.5)
@@ -205,21 +209,20 @@ def probes_to_wavfile(datafile, dtype=_np.int16, path=None):
     datafile = pathlib.Path(datafile).expanduser()
 
     with _Hdf5Wrapper(datafile) as data:
-        probe_values = data.get_dataset('probe_values')
-        p0 = data.get_attr('p0')
+        signals = data.signals()
         dt = data.get_attr('dt')
 
     if not path:
         path = os.path.dirname(datafile)
 
 
-    if list(probe_values):
+    if list(signals):
 
         filename = pathlib.Path(datafile).stem
 
-        for i, p in enumerate(probe_values):
+        for i, p in enumerate(signals):
             name = f'{path}/{filename}_probe_{i}.wav'
-            tmp = normalize(p - p0, dtype=dtype)
+            tmp = normalize(p, dtype=dtype)
             print(f'Writing {name}...')
             _wf.write(name, rate=int(1/dt), data=tmp)
             probes.append(tmp)

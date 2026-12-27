@@ -158,8 +158,8 @@ class Solver:
         self.flt = flt
         self._xnu_n = xnu_n
         self._xnu_0 = xnu_0
-        self._nt = nt
-        self._ns = ns
+        self._nt = self._check_number('nt', nt, 0)
+        self._ns = self._check_number('ns', ns, 1)
         self.cfl = cfl
         self.save = save
         self.save_p = save_p
@@ -170,6 +170,13 @@ class Solver:
         self.timings = timings
         self._check_filter(self.xnu_n)
         self._check_filter(self.xnu_0)
+
+    @staticmethod
+    def _check_number(name, value, minimum):
+        """Check a number of iterations."""
+        if not isinstance(value, int) or value < minimum:
+            raise ValueError(f'{name}: integer greater than or equal to {minimum} expected, not {value}')
+        return value
 
     def _check_filter(self, strength):
         """Check that the strength of the filter is set correctly."""
@@ -193,9 +200,7 @@ class Solver:
 
     @nt.setter
     def nt(self, value):
-        if not isinstance(value, int):
-            raise ValueError('nt: integer expected')
-        self._nt = value
+        self._nt = self._check_number('nt', value, 0)
         self.adjust_nt()
 
     @property
@@ -210,9 +215,7 @@ class Solver:
 
     @ns.setter
     def ns(self, value):
-        if not isinstance(value, int):
-            raise ValueError('ns: integer expected')
-        self._ns = value
+        self._ns = self._check_number('ns', value, 1)
         self.adjust_nt()
 
     @property
@@ -1066,7 +1069,7 @@ class CfgSetup:
         """Return whether a `CartesianGrid` or `CurvilinearGrid` already exist for this configuration or not."""
         try:
             cfg, _ = files.get_objects(self.files.directory, self.files.name)
-        except FileNotFoundError:
+        except files.UNREADABLE:
             return False
         else:
             if self.geo == cfg.geo:

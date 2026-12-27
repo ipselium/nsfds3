@@ -19,6 +19,7 @@ Changes
   with or without viscosity, fixed (2d and 3d) or moving (2d). Needs libfds > 1.2.1.
 - New option -s (--slices) for show frame and make movie: planes to show in 3d.
 - GridError gives the kind and the location of the problem.
+- Vorticity is only computed when it is saved, and at the end of the simulation.
 - Unknown sections and options of the configuration file are now refused, with the closest known name.
 - Functions given by name, curvname and evolution are now refused if they are not found. They were ignored.
 - A single value of an option of the section sources (S0 = 10) is now that of all the sources, and on is True by default for
@@ -29,6 +30,13 @@ Fix
 - With None in evolution, the evolutions were given to the wrong sources.
 - Python files with the same name in different directories were confused if they were loaded by the same process.
 - CfgSetup.load kept the options of the previous file.
+- Fields and probes of the last iterations were lost if nt was not a multiple of ns.
+- The configuration file was written again, without its comments, when a simulation was resumed.
+- Damaged hdf5 file, or missing .cfg file: a new simulation can be started. resume = True is refused.
+- Without keyboard, questions are replaced by overwrite = True, or by an error that gives the option to use.
+- ns lower than 1 and negative nt are refused. Missing parent directories of the results are created.
+- Display of the probes after a change of nt.
+- Hdf5Wrapper raises OSError if the file can not be read. It stopped the program.
 - A warning is displayed if a source is in an obstacle, or off because on is too short.
 - The path given to file in the configuration file can be written without quotes (../file.py).
 

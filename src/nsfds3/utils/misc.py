@@ -29,6 +29,7 @@ Some misc. tools.
 """
 
 import os as _os
+import re as _re
 import sys as _sys
 import datetime as _datetime
 import itertools as _it
@@ -52,6 +53,32 @@ class Confirm(prompt.Confirm):
         if value not in self.choices:
             raise prompt.InvalidResponse(self.validate_error_message)
         return True if value in ["y", "yes"] else False
+
+
+def ask(kind, question, otherwise=None, needs=None, **kwargs):
+    """Ask a question. If nobody can answer (no keyboard), return `otherwise`, or raise RuntimeError if there is none.
+
+    Parameters
+    ----------
+    kind: Confirm, rich.prompt.IntPrompt
+        Kind of question
+    question: str
+        The question
+    otherwise: optional
+        Answer without keyboard
+    needs: str, optional
+        Option that avoids the question
+    **kwargs:
+        Other arguments of kind.ask
+    """
+    try:
+        return kind.ask(question, **kwargs)
+    except EOFError:
+        if otherwise is None:
+            text = _re.sub(r'\[/?[a-z_ ]*\]', '', question)
+            raise RuntimeError(f'No keyboard to answer the question "{text.strip()}"' + (f'. Use {needs} in the configuration file' if needs else '')) from None
+        print()
+        return otherwise
 
 
 def getsizeof(obj, seen=None, unit=None):

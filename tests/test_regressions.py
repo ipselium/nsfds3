@@ -1973,7 +1973,7 @@ class Resume(unittest.TestCase):
         self.check(False, 20, 20)
 
     def test_resume_between_two_saves(self):
-        self.check(True, 25, 20)
+        self.check(True, 25, 25)
         self.check(False, 25, 25)
 
     def test_resume_with_wall_losses(self):
@@ -2191,7 +2191,7 @@ class GridBackup(unittest.TestCase):
             self.assertEqual(new.call_count, calls)
 
 
-class Resume(unittest.TestCase):
+class Interruptions(unittest.TestCase):
     """A simulation that has been interrupted gives the same results as a continuous one."""
 
     def fdtd(self, directory, nt=60, frequency=4500., extra='[averages]\nfrequency=4500.\nperiods=1\nstart=0\n', save=False):
@@ -2275,6 +2275,118 @@ class Resume(unittest.TestCase):
             self.assertNotAlmostEqual(alone.cfg.src.tes[0].I / first.cfg.src.tes[0].I, 1, places=1)
             other = self.fdtd(directory, nt=60, frequency=300., extra='')        # This is another source
             self.assertNotEqual(other.cfg.src.tes[0].I, first.cfg.src.tes[0].I)
+
+
+class LostOrBlocked(unittest.TestCase):
+    """No result is lost, the configuration file is not modified, and a simulation can always be started again."""
+
+    def cfg(self, directory=None, nt=20, ns=10, solver='', files='overwrite=True\n'):
+        return make_cfg(f'# My comment\n[geometry]\nshape=(48, 40)\nsteps=(1., 1.)\nbc=WWWW\n[files]\n{files}[solver]\nnt={nt}\nns={ns}\n{solver}'
+                        '[sources]\norigin=(20, 20)\nS0=100\nBx=4\nBy=4\n[probes]\nlocations=((30, 30), )\n', directory)
+
+    def run_cfg(self, *args, **kwargs):
+        cfg = self.cfg(*args, **kwargs)
+        fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
+        fdtd.run()
+        return fdtd
+
+    def directory(self):
+        return tempfile.mkdtemp(dir=_HOME.name)
+
+    def no_keyboard(self):
+        return mock.patch('builtins.input', side_effect=EOFError), contextlib.redirect_stdout(io.StringIO())
+
+    def test_last_iterations_are_saved(self):
+        reference = self.run_cfg(nt=25, ns=5)
+        for solver, views in (('', ('p', 'vx', 'wz')), ('save fields=False\n', ('p', 'vx')), ('save pressure=False\n', ('p', 'vx', 'wz'))):
+            for nt, ns in ((25, 10), (25, 7), (25, 30)):
+                with self.subTest(solver=solver, ns=ns):
+                    fdtd = self.run_cfg(nt=nt, ns=ns, solver=solver)
+                    with Hdf5Wrapper(fdtd.cfg.files.data_path) as data, Hdf5Wrapper(reference.cfg.files.data_path) as ref:
+                        self.assertEqual(data.get_attr('itmax'), 25)
+                        np.testing.assert_array_equal(data.get_dataset('probe_values'), ref.get_dataset('probe_values'))
+                        for view in views:
+                            np.testing.assert_allclose(data.get(view, 25), ref.get(view, 25), atol=1e-9)
+                        self.assertTrue(list(data.get_iterator('p')))
+                    with mock.patch.object(plt, 'show'):
+                        MPLViewer(fdtd.cfg).show(iteration=25)
+                        MPLViewer(fdtd.cfg).probes()
+                    plt.close('all')
+
+    def test_extended_simulation_has_no_other_iteration(self):
+        directory = self.directory()
+        self.run_cfg(directory, nt=25)
+        names = []
+        for fdtd in (self.run_cfg(directory, nt=40, solver='resume=True\n'), self.run_cfg(nt=40)):
+            with h5py.File(fdtd.cfg.files.data_path) as file:
+                names.append(set(file))
+        self.assertEqual(*names)
+
+    def test_configuration_file_is_not_modified(self):
+        directory = self.directory()
+        self.run_cfg(directory)
+        cfg = self.cfg(directory, nt=40, solver='resume=True\n')
+        path, before = cfg.path / cfg.cfgfile, (cfg.path / cfg.cfgfile).read_bytes()
+        fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
+        self.assertEqual(cfg.sol.it, 20)
+        fdtd.run()
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_damaged_files(self):
+        for damage in (lambda p: p.write_bytes(p.read_bytes()[:3000]), lambda p: p.with_suffix('.cfg').unlink(), lambda p: p.with_suffix('.cfg').write_bytes(b'')):
+            directory = self.directory()
+            path = self.run_cfg(directory).cfg.files.data_path
+            damage(path)
+            before = path.read_bytes()
+            with self.assertRaisesRegex(RuntimeError, 'cannot be resumed'):
+                self.run_cfg(directory, solver='resume=True\n')
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(self.run_cfg(directory).cfg.sol.it, 20)
+
+    def test_without_keyboard(self):
+        keyboard, output = self.no_keyboard()
+        with keyboard, output:
+            directory = self.directory()
+            self.run_cfg(directory)
+            # Not complete
+            self.assertEqual(self.run_cfg(directory, nt=40).cfg.sol.it, 40)
+            self.run_cfg(directory)
+            with self.assertRaisesRegex(RuntimeError, 'resume = True'):
+                self.run_cfg(directory, nt=40, files='')
+            with self.assertRaisesRegex(RuntimeError, 'overwrite = True'):
+                self.run_cfg(directory, files='')
+            # Complete: no more iterations
+            self.assertEqual(self.run_cfg(directory, solver='resume=True\n').cfg.sol.it, 20)
+
+    def test_with_keyboard(self):
+        """The question is still asked if somebody can answer."""
+        directory = self.directory()
+        self.run_cfg(directory)
+        with mock.patch('builtins.input', return_value='y'), contextlib.redirect_stdout(io.StringIO()):
+            cfg = self.cfg(directory, nt=40)
+            FDTD(cfg, build_mesh(cfg), quiet=True)
+        self.assertEqual(cfg.sol.it, 20)
+
+    def test_number_of_iterations(self):
+        for nt, ns, message in ((20, 0, 'ns'), (20, -5, 'ns'), (-10, 10, 'nt')):
+            with self.assertRaisesRegex(ValueError, message):
+                self.cfg(nt=nt, ns=ns)
+        cfg = self.cfg()
+        for name, value in (('ns', 0), ('nt', -1)):
+            with self.assertRaisesRegex(ValueError, name):
+                setattr(cfg.sol, name, value)
+
+    def test_nested_directory(self):
+        self.assertTrue(self.cfg(files='directory=results/first/run\n').files.directory.is_dir())
+
+    def test_probes_after_a_change_of_nt(self):
+        directory = self.directory()
+        self.run_cfg(directory)
+        cfg = self.cfg(directory, nt=50)
+        with mock.patch.object(plt, 'show'):
+            MPLViewer(cfg).probes()
+            self.assertEqual(len(plt.gca().lines[0].get_xdata()), 20)
+        plt.close('all')
 
 
 class DiskFull(unittest.TestCase):

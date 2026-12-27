@@ -47,6 +47,14 @@ Next version (not released yet)
 - New examples, with their configuration files and movies: oscillating faces, curvilinear grids, lined ducts, losses, acoustic streaming, and jets. See
   :doc:`acoustics_examples` and :doc:`classical_flows`.
 - The path given to `file` in the configuration file can be written without quotes (`file = ../file.py`).
+- Mistakes in the configuration file are now refused instead of being ignored: sections and options that do not exist, functions given by `name`, `curvname` and `evolution` that
+  are not found. With `None` in `evolution`, the evolutions were given to the wrong sources. All the sources are active by default: it was the first one only.
+- The last iterations are saved even if `nt` is not a multiple of `ns`. Fields and values of the probes after the last multiple were lost.
+- The configuration file is no longer written again, without its comments, when a simulation is resumed.
+- A new simulation can replace results that are damaged or incomplete, and no question is asked if there is no keyboard. See :doc:`tuto_command_line`.
+- Probes can be displayed after a change of `nt`, and only until the last iteration that was computed.
+- Simulations are faster with many cores on small grids, and moving obstacles are about 1.3 to 2 times as fast in 2d. The vorticity is only computed when it is saved. It requires a version of
+  **libfds** more recent than 1.2.1.
 
 Version 1.2.1
 =============

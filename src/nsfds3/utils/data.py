@@ -23,7 +23,6 @@ nsfds3 simulations.
 """
 
 
-import sys
 import pathlib
 import h5py
 import numpy as _np
@@ -64,15 +63,12 @@ def closest_index(n, ns, nt):
         return nt
 
     if n % ns == n:
-        return ns
+        return min(ns, nt)
 
-    if n % ns > ns / 2:
+    if n % ns > ns / 2 and (n // ns + 1) * ns <= nt:
         return (n // ns + 1) * ns
 
-    if n % ns <= ns / 2:
-        return n // ns * ns
-
-    return ns
+    return n // ns * ns
 
 
 def get_pressure(r=None, ru=None, rv=None, rw=None, re=None, gamma=1.4):
@@ -170,7 +166,9 @@ def get_probes(cfg, save=False):
             return _np.array([]), _np.array([]), _np.array([])
         locs = probe_positions(cfg, msh, locs)
         values = fn['probe_values'][...] - fn.attrs['p0']
-    time = _np.arange(cfg.sol.nt) * cfg.dt
+        dt = fn.attrs['dt']
+    # Those of the simulation: the configuration may have changed since
+    time = _np.arange(values.shape[1]) * dt
 
     if save:
         _np.save(cfg.files.directory / f'{cfg.files.name.stem}_probes.npy', values)
@@ -384,8 +382,7 @@ class Hdf5Wrapper:
             data = h5py.File(fname, 'r')
             return data
         except OSError:
-            print('You must provide a valid hdf5 file')
-            sys.exit(1)
+            raise OSError(f'You must provide a valid hdf5 file. {fname} can not be read, or is used by a running simulation') from None
 
     def reference(self, view='p', ref=None, nt=None, decimate=None, maxref=100, planes=None):
         """Generate the references for min/max colormap values.
@@ -514,7 +511,7 @@ class Hdf5Wrapper:
 
     def _get(self, view, iteration, where=(Ellipsis, )):
         """Read a part of the field."""
-        iteration = closest_index(iteration, self.ns, self.nt)
+        iteration = self.closest(iteration)
         view = check_view(view, self.volumic, self.vorticity)
 
         if view == 'phi':
@@ -550,9 +547,21 @@ class Hdf5Wrapper:
         elif view in ['r', 'ru', 'rv', 'rw', 're', 'wx', 'wy', 'wz']:
             return (self.data[f"{view}_it{iteration}"][where]).transpose(self.T)
 
+    def closest(self, iteration):
+        """Closest iteration that should be saved: a multiple of `ns`, or the last iteration of the simulation."""
+        if any(f'{name}_it{iteration}' in self.data for name in ('p', 'r')):
+            return iteration
+        index = closest_index(iteration, self.ns, self.nt)
+        return index if f'p_it{index}' in self.data or f'r_it{index}' in self.data else index // self.ns * self.ns
+
+    def signals(self):
+        """Acoustic pressure of the probes, until the last iteration that has been saved."""
+        last = max([int(self.data.attrs.get('itmax', 0)), *(int(name[4:]) for name in self.data if name.startswith('p_it'))])
+        return self.data['probe_values'][:, :max(last, 1)] - self.p0
+
     def offset(self, iteration=0):
         """Distance travelled along x by the domain, if it follows the wave [m]."""
-        name = f'offset_it{closest_index(iteration, self.ns, self.nt)}'
+        name = f'offset_it{self.closest(iteration)}'
         return float(self.data[name][()]) if name in self.data else 0.
 
     def averages(self, name='vx', iteration=None):

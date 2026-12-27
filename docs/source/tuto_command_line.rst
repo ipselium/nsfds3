@@ -55,9 +55,14 @@ Resume a simulation
 If a simulation has been interrupted, launching it again with the same configuration
 offers to continue it from the last saved iteration. With `resume = True`
 (section *[solver]*), it continues without asking. If the simulation was already
-complete, the number of additional iterations is requested. The last fields are
-saved when it ends, stops on an error or is interrupted with Ctrl+C, so that it can be resumed even
-with `save fields = False`. Ctrl+C waits for the end of the current iteration. A second one stops the
+complete, the number of additional iterations is requested. The configuration file is never modified: set `nt`
+in this file to the new number of iterations to see all the results.
+
+If nobody can answer (batch job on a cluster), a simulation that is not complete starts from scratch with `overwrite = True`, and
+stops with an error otherwise. If the previous results can not be read, `resume = True` is refused, so that they are not replaced.
+
+The last fields are saved when it ends, stops on an error or is interrupted with Ctrl+C, even if this iteration is not a multiple of `ns`, so that
+nothing is lost and that it can be resumed even with `save fields = False`. Ctrl+C waits for the end of the current iteration. A second one stops the
 simulation at once: with `save fields = False`, this last iteration can then not be resumed.
 Results are those of a simulation that has not been interrupted, except rounding errors. Sources keep the
 levels of the first run, even if `nt` is increased. If it is killed (`kill -9`, power cut), the results already saved remain

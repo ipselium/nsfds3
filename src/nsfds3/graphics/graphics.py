@@ -45,7 +45,7 @@ from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 from rich.progress import track
 from rich import print
-from nsfds3.utils.data import Hdf5Wrapper, FieldWrapper, Planes, parse_decimate, probe_positions, closest_index
+from nsfds3.utils.data import Hdf5Wrapper, FieldWrapper, Planes, parse_decimate, probe_positions
 from nsfds3.graphics.utils import MidPointNorm, cmap_jet, cmap_mask, dict_update, fig_scale
 from libfds.cfdtd import cFdtd2d, cFdtd3d
 
@@ -562,7 +562,7 @@ class MPLViewer(MeshViewer):
         """Draw the moving obstacles at their position."""
         immersed = getattr(self.cfg.geo, '_immersed', None)
         if immersed and immersed.moving and (getattr(self, 'outlines', None) or getattr(self, '_sections', None)):
-            iteration = closest_index(iteration, self.data.ns, self.data.nt) if isinstance(self.data, Hdf5Wrapper) else self.cfg.sol.it
+            iteration = self.data.closest(iteration) if isinstance(self.data, Hdf5Wrapper) else self.cfg.sol.it
             if immersed.solid:
                 time = iteration * self.cfg.seconds
                 for ax, *section in self._sections:
@@ -753,13 +753,14 @@ class MPLViewer(MeshViewer):
         if not locs:
             raise ViewerError("No probes !")
 
-        p = self.data.get_dataset('probe_values')
-        t = _np.arange(self.cfg.sol.nt) * self.cfg.dt
+        # The configuration may have changed since the simulation
+        p = self.data.signals()
+        t = _np.arange(p.shape[1]) * self.data.get_attr('dt')
 
         _, ax = _plt.subplots(figsize=figsize)
         for i, c in enumerate(locs):
             position = ', '.join(f'{x:.4g}' for x in probe_positions(self.cfg, self.msh, [c])[0])
-            ax.plot(t, p[i, :] - self.data.p0, label=f'@({position})')
+            ax.plot(t, p[i, :], label=f'@({position})')
         ax.set_xlim(t.min(), t.max())
         ax.set_xlabel('Time [s]')
         ax.set_ylabel('Pressure [Pa]')
@@ -781,10 +782,10 @@ class MPLViewer(MeshViewer):
         if not probes:
             raise ViewerError("No probes !")
 
-        if not M:
-            M = min(int(self.cfg.sol.nt/20), 256)
+        p = self.data.signals()
 
-        p = self.data.get_dataset('probe_values')
+        if not M:
+            M = min(max(p.shape[1] // 20, 1), 256)
 
         fig, ax = _plt.subplots(p.shape[0], figsize=figsize, tight_layout=True)
 
@@ -793,9 +794,9 @@ class MPLViewer(MeshViewer):
 
         for i, c in enumerate(probes):
 
-            freqs, times, Sx = _signal.spectrogram(p[i, :] - self.data.p0,
+            freqs, times, Sx = _signal.spectrogram(p[i, :],
                                                    nperseg=M,
-                                                   fs=1 / self.cfg.dt,
+                                                   fs=1 / self.data.get_attr('dt'),
                                                    scaling='spectrum')
             Sx =  10 * _np.log10(abs(Sx))
             im = ax[i].pcolormesh(times, freqs / 1000, Sx, cmap="Greys")

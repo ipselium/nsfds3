@@ -120,7 +120,7 @@ elements; the error is a quadratic mean. Without obstacle, it is 0.09 % with 11 
 The error is divided by 6 to 9 when the step is halved from 22 to 44 points for smooth shapes, but only by 2 with sharp corners.
 
 **Cost.** The additional time depends on the length of the walls, not on the size of the grid. For the five obstacles of the example (520 x 320 points), an
-iteration takes 15 to 20 % longer on one core, and 40 to 50 % on 4 cores: the walls gain little from several cores.
+iteration takes about 15 % longer on one core, 25 % on 4 cores, and 40 % on 8 cores.
 
 
 .. _solid_walls:
@@ -280,8 +280,8 @@ almost inviscid fluids.
 **Uniform flow.** The option `velocity` of the section `[flow]` can be used with viscosity. The initial flow goes around the obstacles, and is at rest on their walls: a uniform flow that is
 suddenly stopped would make a strong wave. The example *Wake of an inclined ellipse* of the page :doc:`classical_flows` uses it.
 
-**Cost.** For 5 circles of 40 points of diameter in 512 x 512 points, an iteration takes 5 to 10 % longer on one core, and about 20 % on 4 cores.
-If they move, it is 35 to 65 % on one core, and 70 to 115 % on 4 cores, mostly because the points close to the walls and their coefficients are computed again at each stage.
+**Cost.** For 5 circles of 40 points of diameter in 512 x 512 points, an iteration takes about 10 % longer on one core, and up to 25 % on 4 or 8 cores.
+If they move, it is about 40 % on one or 4 cores, and 75 % on 8 cores, mostly because the points close to the walls and their coefficients are computed again at each iteration.
 
 **Moving obstacles.** Both can be combined. The energy that is conducted, or given by the viscous stresses, is left out of the balance described in
 `Conservation of mass and energy`_. The accuracy is that of the fixed obstacles:
@@ -340,7 +340,7 @@ optionally the angle in degrees, for an array of times in s. It must be smooth, 
 - velocity of the walls lower than half of that of sound. The accuracy is only checked up to Mach 0.16;
 - no sharp corner on an obstacle that turns: use `rounding`.
 
-**What the solver does.** The points close to the walls and their coefficients are computed again at each stage of the Runge-Kutta algorithm. Mass and energy are balanced
+**What the solver does.** The points close to the walls are chosen again at each iteration. Their coefficients are computed at its beginning and at its end, and are linear in between. Mass and energy are balanced
 around each moving obstacle, as explained in `Conservation of mass and energy`_, with a gain of 0.1. A probe that is covered by an obstacle records the static pressure.
 Results are drawn with the obstacles at their position.
 
@@ -385,9 +385,9 @@ An obstacle that turns makes a weak sound, which comes from its ends or its corn
 amplitude :math:`10^{-3}` of an initial wave: its change stays below 1 % of it for a circle and an L with rounded corners, and reaches 6 % for a square with sharp corners
 (24 % for an L with sharp corners after 4,000 time steps). Without correction, it is 21 % for the circle, and 5 times the wave for the square.
 
-**Cost.** For the example *Moving obstacles* (521 x 321 points, 3 obstacles), an iteration takes about 90 % longer than without obstacle on one core,
-and 110 % on 4 cores. The same obstacles, fixed, take 2 to 5 % and about 10 %. The cost increases with the length of the walls: with the five obstacles of the example *Curved and inclined obstacles*, all moving,
-an iteration takes 3.5 times as long on one core, and 4 times on 4 cores.
+**Cost.** For the example *Moving obstacles* (521 x 321 points, 3 obstacles), an iteration takes about 45 % longer than without obstacle on one or 4 cores,
+and 95 % on 8 cores. The same obstacles, fixed, take about 5 % on one core and 15 % on several cores. The cost increases with the length of the walls: with the five obstacles of the example *Curved and inclined obstacles*, all moving,
+an iteration takes 2 to 3 times as long.
 
 
 .. _moving_solids:
@@ -560,7 +560,7 @@ Moving cylinder in two dimensions
 =================================
 
 The velocity :math:`\mathbf{V}` and the acceleration :math:`\mathbf{A}` of the object are imposed, and the weights are computed again at each stage of the
-Runge-Kutta algorithm, for the position at this instant. The conditions at the wall become
+Runge-Kutta algorithm, for the position at this instant (**nsfds3** now computes them at the beginning and at the end of the time step only: errors are the same). The conditions at the wall become
 
 .. math::
 

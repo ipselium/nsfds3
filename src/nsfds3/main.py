@@ -258,6 +258,9 @@ def main():
         except PlacementError as error:
             print(f'[bold red]{escape(str(error))}[/]\n\n`nsfds3 show grid` draws the obstacles and their trajectories.')
             sys.exit(1)
+        except (OSError, RuntimeError) as error:
+            print(f'[bold red]{escape(str(error))}[/]')
+            sys.exit(1)
     else:
         print('Must specify an action among solve/make/show/loop')
         print('See nsfds3 -h for help')

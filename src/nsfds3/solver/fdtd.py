@@ -141,7 +141,7 @@ class FDTD:
 
         # Initialize timer
         self._timings = {}
-        self._diverged = False
+        self._diverged = self._failed = False
         self._complete = True           # False during an iteration: fields can not be used to resume the simulation
         self._interrupted = self._closing = False
 
@@ -395,16 +395,17 @@ class FDTD:
                                        self.csolver.residual(),
                                        self.cfg.dt * self.cfg.sol.it)))
         except OSError as err:
+            self._failed = True
             # Raised if no space left on hard drive : previous saves are kept
             print(f'[bold bright_magenta]Unable to save iteration {self.cfg.sol.it} : {err}\n'
                   'Results of the previous iterations are kept.')
             raise
 
         finally:
-            # Save at least the last fields in case of resume
+            # Save the last iteration, if it is not a multiple of ns, and at least its fields in case of resume
             self._closing = True
             try:
-                if not self.cfg.sol.save and not self._diverged:
+                if self._has_unsaved_fields():
                     if self._complete:
                         self._save_last_fields()
                     else:
@@ -471,8 +472,9 @@ class FDTD:
 
     @misc.timer
     def _vorticity(self):
-        """Compute vorticity """
-        self.csolver.vrt_update()
+        """Compute vorticity, only when it is saved and at the end of the simulation."""
+        if not self.cfg.sol.it % self.cfg.sol.ns or self.cfg.sol.it == self.cfg.sol.nt:
+            self.csolver.vrt_update()
 
     @misc.timer
     def _p_update_probes(self):
@@ -513,10 +515,10 @@ class FDTD:
         self.sfile.flush()
         self.sfile.attrs['itmax'] = self.cfg.sol.it
         self.cfg.sol.itmax = self.cfg.sol.it
-        # Only the last memories are useful
+        # Only the last memories are useful, and the results where a previous run stopped between two saves are not needed anymore
         for name in list(self.sfile):
-            it = re.fullmatch(r'state_[a-z]+_it(\d+)', name)
-            if it and int(it[1]) < self.cfg.sol.it:
+            it = re.fullmatch(r'(?!mean_)(state_)?.*_it(\d+)', name)
+            if it and int(it[2]) < self.cfg.sol.it and (it[1] or int(it[2]) % self.cfg.sol.ns):
                 del self.sfile[name]
 
     def _save_iteration(self):
@@ -529,19 +531,7 @@ class FDTD:
         # Save fields
         if self.cfg.sol.save:
             self._save_main_fields()
-
-            if self.cfg.sol.vrt:
-                self.sfile.create_dataset(f'wz_it{self.cfg.sol.it}', data=self.csolver.wz)
-                if self.msh.ndim == 3:
-                    self.sfile.create_dataset(f'wx_it{self.cfg.sol.it}', data=self.csolver.wx)
-                    self.sfile.create_dataset(f'wy_it{self.cfg.sol.it}', data=self.csolver.wy)
-
-        if self.cfg.sol.save_p:
-            pressure = self.csolver.p if not self.atmosphere else numpy.asarray(self.csolver.p) - self.atmosphere.static
-            self.sfile.create_dataset(f'p_it{self.cfg.sol.it}', data=pressure)
-
-        if self.atmosphere:
-            self.sfile.create_dataset(f'offset_it{self.cfg.sol.it}', data=self.atmosphere.shift * self.cfg.geo.steps[0])
+        self._save_other_fields()
 
         if self.budget and self.cfg.sol.it:
             self.sfile.create_dataset(f'les_it{self.cfg.sol.it}', data=self.budget.values)
@@ -551,6 +541,27 @@ class FDTD:
             self._set_itmax()
         else:
             self.sfile.flush()          # Otherwise, this save is lost if the process is killed
+
+    def _save_other_fields(self):
+        """Save what is deduced from the main fields."""
+        if self.cfg.sol.save and self.cfg.sol.vrt:
+            for name in ('wz', 'wx', 'wy')[:1 if self.msh.ndim == 2 else 3]:
+                self.sfile.create_dataset(f'{name}_it{self.cfg.sol.it}', data=getattr(self.csolver, name))
+
+        if self.cfg.sol.save_p:
+            pressure = self.csolver.p if not self.atmosphere else numpy.asarray(self.csolver.p) - self.atmosphere.static
+            self.sfile.create_dataset(f'p_it{self.cfg.sol.it}', data=pressure)
+
+        if self.atmosphere:
+            self.sfile.create_dataset(f'offset_it{self.cfg.sol.it}', data=self.atmosphere.shift * self.cfg.geo.steps[0])
+
+    def _has_unsaved_fields(self):
+        """Report whether the fields of the last iteration must be saved at the end. NaN have not been searched after an interruption."""
+        if self._diverged or self.nan_check and not numpy.isfinite(self.csolver.residual()):
+            return False
+        if not self.cfg.sol.save:
+            return True
+        return self._complete and not self._failed and self.cfg.sol.it % self.cfg.sol.ns and self.cfg.sol.it > self.cfg.sol.itmax
 
     def _save_last_fields(self):
         """Save fields and probes at the current iteration, from which simulation can be resumed."""
@@ -568,6 +579,17 @@ class FDTD:
             self.sfile['probe_values'][:, it - it % ns:it] = self.probes[:, :it % ns]
 
         self._set_itmax()
+
+        # Results between two saves: the simulation can be resumed even if there is no space left for them
+        if it % ns and not self._failed and f'p_it{it}' not in self.sfile and f'wz_it{it}' not in self.sfile:
+            self.csolver.vrt_update()
+            try:
+                self._save_other_fields()
+            except OSError:
+                for name in ('p', 'wx', 'wy', 'wz', 'offset'):
+                    if f'{name}_it{it}' in self.sfile:
+                        del self.sfile[f'{name}_it{it}']
+                raise
 
     def _save_main_fields(self):
         self.sfile.create_dataset(f'r_it{self.cfg.sol.it}', data=self.csolver.r)
@@ -606,7 +628,7 @@ class FDTD:
     def _init_save_old(self):
         """Init old save file."""
         if not self.overwrite:
-            overwrite = misc.Confirm.ask(f'[blink]Confirm appending results to {self.cfg.files.data_path}[/] ?')
+            overwrite = misc.ask(misc.Confirm, f'[blink]Confirm appending results to {self.cfg.files.data_path}[/] ?', needs='`overwrite = True`')
             if not overwrite:
                 sys.exit(0)
 
@@ -641,7 +663,7 @@ class FDTD:
         if self.cfg.files.data_path.is_file() and not self.overwrite:
             msg1 = f'[bold red]{self.cfg.files.data_path}[/] already exists. \n'
             msg2 = f'[blink]Overwrite to start new simulation ?'
-            overwrite = misc.Confirm.ask(msg1 + msg2)
+            overwrite = misc.ask(misc.Confirm, msg1 + msg2, needs='`overwrite = True`')
             if not overwrite:
                 sys.exit(0)
 

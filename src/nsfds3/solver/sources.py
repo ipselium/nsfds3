@@ -35,11 +35,12 @@ import matplotlib.pyplot as _plt
 from scipy.integrate import trapezoid
 from scipy.signal import find_peaks
 from rich import print
+from rich.markup import escape
 from rich.prompt import IntPrompt, Prompt
 from nsfds3.graphics.utils import cmap_jet, MidPointNorm
 from nsfds3.utils.data import Hdf5Wrapper
-from nsfds3.utils.files import get_objects
-from nsfds3.utils.misc import Confirm
+from nsfds3.utils.files import UNREADABLE, get_objects
+from nsfds3.utils.misc import Confirm, ask
 from libfds.cmaths import super_gaussian2d, super_gaussian3d
 
 
@@ -119,9 +120,18 @@ class CustomInitialConditions:
         return cfg, msh
 
     def check_older_run(self):
-        """Report whether there is an older run or not."""
+        """Report whether there is an older run that can be resumed or not."""
         if self.cfg.files.data_path.is_file():
-            cfg, msh = self._get_older_run()
+            try:
+                cfg, msh = self._get_older_run()
+            except UNREADABLE as error:
+                # File of a run that has been killed, or without its .cfg and .msh files
+                message = f'{self.cfg.files.data_path}: the previous run cannot be resumed ({error})'
+                if self.cfg.sol.resume:
+                    raise RuntimeError(f'{message}. Use `resume = False` to start a new simulation') from error
+                if not self.cfg.quiet:
+                    print(f'[bold bright_magenta]{escape(message)}.')
+                return False
             if cfg == self.cfg and cfg.sol.itmax != 0:
                 # A curvilinear transformation can change without changing the configuration
                 if not all(numpy.array_equal(old, new) for old, new in zip(msh.paxis, self.msh.paxis)):
@@ -137,13 +147,17 @@ class CustomInitialConditions:
         cfg, _ = self._get_older_run()
         if cfg.sol.itmax < self.cfg.sol.nt:
             if not self.cfg.sol.resume:
-                resume = Confirm.ask(f'[bold bright_magenta][blink]Continue last simulation[/] (if not simulation will start from scratch) ? ')
+                # Without keyboard, `overwrite = True` is enough to start from scratch
+                resume = ask(Confirm, '[bold bright_magenta][blink]Continue last simulation[/] (if not simulation will start from scratch) ? ',
+                             otherwise=False if self.cfg.files.overwrite else None, needs='`resume = True`, or `overwrite = True` to start from scratch,')
             else:
                 resume = True
         elif self.cfg.sol.resume:
             self.cfg.sol.nt = int(max(cfg.sol.itmax, self.cfg.sol.nt))
-            nt = IntPrompt.ask(f'[bold bright_magenta][blink]Number of additional iterations? ', default=0)
+            nt = ask(IntPrompt, '[bold bright_magenta][blink]Number of additional iterations? ', otherwise=0, default=0)
             self.cfg.sol.nt += nt
+            if nt and not self.cfg.quiet:
+                print(f'[bold bright_magenta]The configuration file is not modified. Set `nt = {self.cfg.sol.nt}` in this file to see all the results.')
             resume = True
         else:
             resume = False
@@ -167,7 +181,6 @@ class CustomInitialConditions:
             self._re = data.get_dataset(f're_it{self.cfg.sol.itmax}')
             if self.msh.ndim == 3:
                 self._rw = data.get_dataset(f'rw_it{self.cfg.sol.itmax}')
-        self.cfg.overwrite()
         if not self.cfg.quiet:
             print(f'[bold bright_cyan]Fields at iteration {self.cfg.sol.itmax}/{self.cfg.sol.nt} loaded!')
 

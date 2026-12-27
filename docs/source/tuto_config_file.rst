@@ -16,9 +16,9 @@ This file can contain the following entries.
    mp = True|False                   # Use several threads (True by default)
 
    [files]
-   directory = data/                 # Path to data file (relative to the configuration file)
+   directory = data/                 # Path to data file (relative to the configuration file). Created if needed
    name = tmp                        # Data filename
-   overwrite = True|False            # Overwrite existing data without asking
+   overwrite = True|False            # Overwrite existing data without asking (see also `resume`)
 
    [thermophysic]
    medium = air|water                # Fluid. See below for water
@@ -104,7 +104,7 @@ This file can contain the following entries.
    timings = True|False              # Display timing detail
    nan_check = True|False            # Stop the simulation if it diverges (True by default)
    nt = 500                          # Number of time iterations
-   ns = 10                           # Field saving frequency
+   ns = 10                           # Field saving frequency. The last iteration is always saved
    cfl = 0.5                         # Courant–Friedrichs–Lewy number
    save fields = True|False          # Whether or not to save fields
    save pressure = True|False        # Whether or not to save pressure
