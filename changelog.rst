@@ -2,23 +2,33 @@ Changelog
 =========
 
 
-Next version (not released yet)
--------------------------------
+1.3.0 (2026-12-27)
+------------------
 
 Changes
 ~~~~~~~
+- libfds >= 1.3.0 is required.
 - New option selective filter low-dissipation: alternative coefficients at the first point off the
   boundaries, more accurate in viscous boundary layers. The default filter does not change.
-- New section flow: uniform flow, driving force, moving walls and initial fields. A flow through absorbing
-  zones needs libfds > 1.2.1.
-- New section atmosphere: gravity, profiles of celerity and wind, domain that follows the wave. Needs libfds > 1.2.1.
+- New section flow: uniform flow, driving force, moving walls and initial fields.
+- New section atmosphere: gravity, profiles of celerity and wind, domain that follows the wave.
+- New section jet: subsonic and supersonic jets, in 2d and 3d (round or plane). New option les: large eddy simulations.
+- New option wall losses, and new section impedance: visco-thermal losses along the walls, and absorbing materials.
+- New options relaxation and humidity: molecular relaxation of oxygen and nitrogen.
+- New section averages: time averages over a whole number of periods.
+- New options size, frequency, points per wavelength, positions and duration: lengths in meters and times in seconds.
 - New options stretch (geometry) and explosion (evolution of the sources). New view phi.
 - New option medium = water: propagation in water, with the equation of Tait.
 - New option obstacles: obstacles can be described in the configuration file, without python file.
 - New option immersed: curved or inclined obstacles that do not follow the grid,
-  with or without viscosity, fixed (2d and 3d) or moving (2d). Needs libfds > 1.2.1.
+  with or without viscosity, fixed or moving, in 2d and 3d.
 - New option -s (--slices) for show frame and make movie: planes to show in 3d.
 - GridError gives the kind and the location of the problem.
+- Threads are no longer destroyed and created again at each iteration if keeping all of them is faster (libfds). With 16
+  processors, a grid of 256 x 256 points is 5 times faster, and a grid of 512 x 512 points 2 times.
+- Eulerian fluxes are computed by bands that remain in the cache of the processor if it is faster (libfds).
+- The number of threads never exceeds OMP_NUM_THREADS, nor the number of processors given to the process (libfds).
+- A simulation that diverges stops by itself (nan_check is True by default), and NaN are no longer saved.
 - Vorticity is only computed when it is saved, and at the end of the simulation.
 - Unknown sections and options of the configuration file are now refused, with the closest known name.
 - Functions given by name, curvname and evolution are now refused if they are not found. They were ignored.
@@ -27,6 +37,9 @@ Changes
 
 Fix
 ~~~
+- A simulation interrupted with Ctrl+C could be resumed from an incomplete iteration.
+- The level of some sources changed when a simulation was extended with a larger nt.
+- Nothing was imposed on the faces of an Obstacle created without bc: they are now walls.
 - With None in evolution, the evolutions were given to the wrong sources.
 - Python files with the same name in different directories were confused if they were loaded by the same process.
 - CfgSetup.load kept the options of the previous file.
@@ -82,8 +95,6 @@ Changes
 - Less than 11 points between two obstacles, or between an obstacle and a boundary, is now an error.
 - Warnings if the filter is too weak with obstacles, or if the cfl is too large for a curvilinear grid.
 - The number of threads is optimized again every 500 iterations (libfds).
-- Threads are no longer destroyed and created again at each iteration if keeping all of them is faster (libfds). With 16
-  processors, a grid of 256 x 256 points is 5 times faster, and a grid of 512 x 512 points 2 times.
 - setuptools >= 77 is required to build the packages.
 
 Fix

@@ -2,23 +2,38 @@
 What's new?
 ===========
 
-Next version (not released yet)
-===============================
+Version 1.3.0
+=============
+
+**nsfds3** 1.3.0 requires **libfds** >= 1.3.0.
+
+.. warning::
+   These simulations should be run again:
+
+   - with `None` in `evolution`: the evolutions were given to the wrong sources;
+   - resumed after Ctrl+C with `save fields = False`: they could start again from an incomplete iteration;
+   - extended with a larger `nt`, with a source that is constant or whose first maximum was not reached yet: its level changed;
+   - with an `Obstacle` created in python without `bc`: nothing was imposed on its faces;
+   - started by a python script that loads several geometries from files with the same name: the first one was used for all of them.
+
+   Existing configuration files can also give another simulation, or be refused:
+
+   - a single value of an option of the section `[sources]`, such as `S0 = 10`, is that of all the sources. It was that of the first one only;
+   - all the sources are active if `on` is not given. It was the first one only;
+   - sections and options that do not exist, and negative values of `origin`, are refused.
 
 - New option `selective filter low-dissipation`: alternative coefficients of the selective filter at the first point off
   the boundaries. Viscous boundary layers are more accurate if they are described by at least 2 points. The published
   filter remains the default one, and existing simulations do not change. See :doc:`tuto_config_file`.
 - New option `wall losses`: visco-thermal losses along the walls, for grids that are too coarse to describe the boundary layers.
-  The attenuation in a duct is that of Kirchhoff's theory. It requires a version of **libfds** more recent than 1.2.1. See :doc:`tuto_config_file`.
-- New section `[impedance]`: absorbing materials on the walls and on the obstacles (panels, resonators, porous layers). It requires a
-  version of **libfds** more recent than 1.2.1. See :doc:`tuto_config_file`.
+  The attenuation in a duct is that of Kirchhoff's theory. See :doc:`tuto_config_file`.
+- New section `[impedance]`: absorbing materials on the walls and on the obstacles (panels, resonators, porous layers). See :doc:`tuto_config_file`.
 - New page about the equations that are solved, and what each option adds to them. See :doc:`physical_models`.
 - `wall losses` and `[impedance]` are available on curvilinear grids.
 - New section `[averages]`: time averages over a whole number of periods (acoustic streaming, mean flow, sound level), computed
   during the simulation. See :doc:`tuto_config_file`.
-- New section `[jet]`: subsonic and supersonic jets, in 2d and 3d (round or plane). It requires a version of **libfds** more recent than 1.2.1. See :doc:`tuto_config_file`.
-- New section `[atmosphere]`: propagation of infrasound over long distances, with gravity, profiles of celerity and wind, and a domain that follows the wave. It requires a version of
-  **libfds** more recent than 1.2.1. See :doc:`tuto_config_file`.
+- New section `[jet]`: subsonic and supersonic jets, in 2d and 3d (round or plane). See :doc:`tuto_config_file`.
+- New section `[atmosphere]`: propagation of infrasound over long distances, with gravity, profiles of celerity and wind, and a domain that follows the wave. See :doc:`tuto_config_file`.
 - New option `stretch`: steps of the grid that grow towards a side of the domain.
 - New time evolution `explosion` for the sources.
 - New option `les`: large eddy simulations by the selective filter, with the dissipation done by the viscosity and by the filter.
@@ -28,8 +43,7 @@ Next version (not released yet)
 - New section `[flow]`: uniform flow, driving force, moving walls, and initial velocity can be described in the
   configuration file. See :doc:`tuto_config_file`.
 - New option `medium = water`: propagation in water, with the equation of Tait. See :doc:`tuto_config_file`.
-- New option `immersed`: curved or inclined obstacles that do not follow the grid, with or without viscosity: fixed or with an imposed motion, in 2d and 3d. It requires a version of
-  **libfds** more recent than 1.2.1. See :doc:`immersed_walls`.
+- New option `immersed`: curved or inclined obstacles that do not follow the grid, with or without viscosity: fixed or with an imposed motion, in 2d and 3d. See :doc:`immersed_walls`.
 - The grid can be deduced from the size of the domain in meters and from the highest frequency (`size`, `frequency`, `points per wavelength`), sources and probes can be given in
   meters (`positions`), and the duration in seconds (`duration`). See :doc:`tuto_config_file`.
 - `nsfds3 show grid` draws the immersed obstacles, their trajectories, and everything that is wrong with their positions.
@@ -43,7 +57,7 @@ Next version (not released yet)
 - New option `obstacles`: obstacles can be described in the configuration file, without python file.
 - The faces of an `Obstacle` created without `bc` are now walls (`W`), as documented. Nothing was imposed on them, and the simulation diverged.
 - The number of threads never exceeds `OMP_NUM_THREADS`, nor the number of processors given to the process (`taskset`, slurm...).
-  These limits were ignored. It requires a version of **libfds** more recent than 1.2.1.
+  These limits were ignored.
 - New examples, with their configuration files and movies: oscillating faces, curvilinear grids, lined ducts, losses, acoustic streaming, and jets. See
   :doc:`acoustics_examples` and :doc:`classical_flows`.
 - The path given to `file` in the configuration file can be written without quotes (`file = ../file.py`).
@@ -53,8 +67,7 @@ Next version (not released yet)
 - The configuration file is no longer written again, without its comments, when a simulation is resumed.
 - A new simulation can replace results that are damaged or incomplete, and no question is asked if there is no keyboard. See :doc:`tuto_command_line`.
 - Probes can be displayed after a change of `nt`, and only until the last iteration that was computed.
-- Simulations are faster with many cores on small grids, and moving obstacles are about 1.3 to 2 times as fast in 2d. The vorticity is only computed when it is saved. It requires a version of
-  **libfds** more recent than 1.2.1.
+- Simulations are faster with many cores on small grids, and moving obstacles are about 1.3 to 2 times as fast in 2d. The vorticity is only computed when it is saved.
 
 Version 1.2.1
 =============

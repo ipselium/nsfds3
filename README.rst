@@ -18,7 +18,7 @@ Dependencies
 ------------
 
 :python: >= 3.11
-:libfds: >= 1.2.1
+:libfds: >= 1.3.0
 :numpy: >= 1.26
 :scipy:
 :matplotlib: >= 3.9

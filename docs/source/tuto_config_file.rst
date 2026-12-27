@@ -207,7 +207,7 @@ A jet enters by the left side of the domain and leaves by the right one, which m
 - `pressure` different from 1 gives the shock cells of a jet that is not perfectly expanded. Keep `shock capture = True` for supersonic jets, and disable it for
   subsonic ones: it would damp the vortices.
 - The jet crosses the whole domain from the first iteration. The first vortices must leave before the flow is studied.
-- It is available in air, on cartesian grids, without molecular relaxation. It requires a version of **libfds** more recent than 1.2.1.
+- It is available in air, on cartesian grids, without molecular relaxation.
 
 About *les*
 ===========
@@ -260,7 +260,6 @@ Propagation over long distances in a stratified and moving atmosphere, at rest o
    nsfds3 make movie phi -c atmosphere.conf
 
 - It is available in air, on cartesian grids without obstacles: there is no topography. It can't be used with `norm`, `relaxation`, `[flow]`, `[jet]`, `[impedance]`, nor `wall losses`.
-  It requires a version of **libfds** more recent than 1.2.1.
 
 The equations are given in :doc:`physical_models`, and there is an example in :doc:`acoustics_examples`.
 
@@ -271,7 +270,7 @@ By default, the fluid is at rest. All velocities have 2 values in 2d, and 3 in 3
 
 - `velocity` is the velocity of a uniform flow. It is the initial velocity everywhere, and the absorbing zones (`A`) keep
   it: the fluid enters on one side and leaves on the other. Obstacles stop the fluid suddenly at the first iteration,
-  which creates an acoustic wave. It must leave the domain before the flow is studied. Needs **libfds** > 1.2.1.
+  which creates an acoustic wave. It must leave the domain before the flow is studied.
 - `acceleration` is a driving force, equivalent to a pressure gradient of `- rho0 * acceleration`. With
   `acceleration frequency`, it follows a cosine.
 - `walls` gives the velocity of the walls (`W`) of the domain that move along themselves: `left` and `right` (x), `front` and
