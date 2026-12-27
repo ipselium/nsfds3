@@ -2,6 +2,15 @@ Changelog
 =========
 
 
+Next version
+------------
+
+Fix
+~~~
+- Without viscosity, the pressure grew without limit where the wall of an obstacle reaches an absorbing side (libfds).
+  The absorbing zone now also acts on these walls. Other simulations do not change.
+
+
 1.3.0 (2026-12-27)
 ------------------
 

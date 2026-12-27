@@ -642,6 +642,51 @@ class Absorbing(unittest.TestCase):
                 cFdtd(cfg, msh, Fields())
 
 
+class ObstaclesOnAbsorbingSides(unittest.TestCase):
+    """Obstacles against an absorbing side: the zone also acts on their walls. The pressure grew without limit without it."""
+
+    CASES = (((120, 90), 'AAAA', '((0, 0), (50, 35)), '), ((120, 90), 'AAWA', '((70, 0), (50, 35)), '),
+             ((120, 90), 'AAAA', '((50, 0), (20, 35)), ((50, 55), (20, 35)), '), ((56, 50, 44), 'AAAAAA', '((0, 0, 0), (24, 22, 44)), '))
+
+    def solver(self, shape, bc, obstacles, solver='', flow=''):
+        n = len(shape)
+        cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps={(0.002, ) * n}\nbc={bc}\nbz grid points=12\nobstacles=[{obstacles}]\n{flow}'
+                       f'[solver]\nnt=2000\nvorticity=False\nshock capture=False\n{solver}[sources]\non=False\n')
+        return cfg, FDTD(cfg, build_mesh(cfg), quiet=True).csolver
+
+    def test_stable(self):
+        for shape, bc, obstacles in self.CASES:
+            with self.subTest(shape=shape, bc=bc, obstacles=obstacles):
+                cfg, csolver = self.solver(shape, bc, obstacles, 'viscous fluxes=False\n')
+                fluid = np.zeros(shape, dtype=bool)
+                for sub in build_mesh(cfg).cdomains:
+                    fluid[sub.sn] = True
+                noise = 10 * np.random.default_rng(1).standard_normal(shape) * fluid
+                np.asarray(csolver.re)[...] += noise / (cfg.tp.gamma - 1)
+                np.asarray(csolver.p)[...] += noise
+                advance(csolver, cfg, 1200 if len(shape) == 2 else 500)
+                self.assertLess(np.abs(np.asarray(csolver.p) - cfg.tp.p0)[fluid].max(), 1)
+
+    def test_uniform_flow(self):
+        """The fluid of the absorbing zone moves along the walls that it contains, but does not go through them."""
+        for shape, obstacles, low, high, n in (((120, 90), '((0, 30), (50, 30)), ', 30, 59, 1000), ((56, 50, 44), '((0, 14, 0), (26, 20, 44)), ', 14, 33, 500)):
+            with self.subTest(shape=shape):
+                bc, velocity = 'AA' + 'WW' * (len(shape) - 1), (10, ) + (0, ) * (len(shape) - 1)
+                cfg, csolver = self.solver(shape, bc, obstacles, 'viscous fluxes=False\n', f'[flow]\nvelocity={velocity}\n')
+                advance(csolver, cfg, n)
+                csolver.efluxes_integrate()
+                self.assertEqual(np.abs(np.asarray(csolver.rv)[:20, [low, high]]).max(), 0)
+                self.assertAlmostEqual(np.asarray(csolver.ru)[0, low].flat[0] / cfg.tp.rho0, 10, 1)
+                self.assertLess(np.abs(acoustic_pressure(csolver)).max(), 3000)     # 4456 at the start
+
+    def test_viscous_walls(self):
+        """With viscosity, the fluid does not move on the walls, and its energy must not be that of the flow."""
+        cfg, csolver = self.solver((120, 90), 'AAWW', '((0, 30), (50, 30)), ', 'viscous fluxes=True\n', '[flow]\nvelocity=(100, 0)\n')
+        strength = csolver.absorb_to(np.zeros((4, 120, 90)))
+        self.assertEqual(strength[:49, 30:60].max(), 0)
+        self.assertGreater(strength[0, 29], 0.5)
+
+
 class WallSource(unittest.TestCase):
 
     sides = ('left', 'right', 'front', 'back', 'bottom', 'top')
