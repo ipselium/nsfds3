@@ -120,7 +120,7 @@ elements; the error is a quadratic mean. Without obstacle, it is 0.09 % with 11 
 The error is divided by 6 to 9 when the step is halved from 22 to 44 points for smooth shapes, but only by 2 with sharp corners.
 
 **Cost.** The additional time depends on the length of the walls, not on the size of the grid. For the five obstacles of the example (520 x 320 points), an
-iteration takes 20 % longer on one core. On 4 cores, 23 to 50 % were measured, on a computer busy with other calculations: this value is not accurate.
+iteration takes 15 to 20 % longer on one core, and 40 to 50 % on 4 cores: the walls gain little from several cores.
 
 
 .. _solid_walls:
@@ -280,8 +280,8 @@ almost inviscid fluids.
 **Uniform flow.** The option `velocity` of the section `[flow]` can be used with viscosity. The initial flow goes around the obstacles, and is at rest on their walls: a uniform flow that is
 suddenly stopped would make a strong wave. The example *Wake of an inclined ellipse* of the page :doc:`classical_flows` uses it.
 
-**Cost.** For 5 circles of 40 points of diameter in 512 x 512 points, an iteration takes 8 to 12 % longer on one core, and 16 % on 4 cores.
-If they move, it is 69 % on one core, and twice as long on 4 cores, mostly because the points close to the walls and their coefficients are computed again at each stage.
+**Cost.** For 5 circles of 40 points of diameter in 512 x 512 points, an iteration takes 5 to 10 % longer on one core, and about 20 % on 4 cores.
+If they move, it is 35 to 65 % on one core, and 70 to 115 % on 4 cores, mostly because the points close to the walls and their coefficients are computed again at each stage.
 
 **Moving obstacles.** Both can be combined. The energy that is conducted, or given by the viscous stresses, is left out of the balance described in
 `Conservation of mass and energy`_. The accuracy is that of the fixed obstacles:
@@ -385,8 +385,9 @@ An obstacle that turns makes a weak sound, which comes from its ends or its corn
 amplitude :math:`10^{-3}` of an initial wave: its change stays below 1 % of it for a circle and an L with rounded corners, and reaches 6 % for a square with sharp corners
 (24 % for an L with sharp corners after 4,000 time steps). Without correction, it is 21 % for the circle, and 5 times the wave for the square.
 
-**Cost.** For the example *Moving obstacles* (521 x 321 points, 3 obstacles), an iteration takes about 70 % longer than without obstacle, on 1 or 4 cores. It was measured on
-a computer busy with other calculations: this value is not accurate.
+**Cost.** For the example *Moving obstacles* (521 x 321 points, 3 obstacles), an iteration takes about 90 % longer than without obstacle on one core,
+and 110 % on 4 cores. The same obstacles, fixed, take 2 to 5 % and about 10 %. The cost increases with the length of the walls: with the five obstacles of the example *Curved and inclined obstacles*, all moving,
+an iteration takes 3.5 times as long on one core, and 4 times on 4 cores.
 
 
 .. _moving_solids:
