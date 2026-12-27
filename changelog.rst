@@ -66,6 +66,8 @@ Changes
 - Less than 11 points between two obstacles, or between an obstacle and a boundary, is now an error.
 - Warnings if the filter is too weak with obstacles, or if the cfl is too large for a curvilinear grid.
 - The number of threads is optimized again every 500 iterations (libfds).
+- Threads are no longer destroyed and created again at each iteration if keeping all of them is faster (libfds). With 16
+  processors, a grid of 256 x 256 points is 5 times faster, and a grid of 512 x 512 points 2 times.
 - setuptools >= 77 is required to build the packages.
 
 Fix

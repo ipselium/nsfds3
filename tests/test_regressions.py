@@ -1409,6 +1409,41 @@ class EulerBands(unittest.TestCase):
                 np.testing.assert_array_equal(*fields)
 
 
+@unittest.skipUnless(hasattr(cfdtd, 'CONSTANT_TEAM'), 'libfds > 1.2.1 is needed')
+class ConstantTeam(unittest.TestCase):
+    """Same number of threads for all the loops, or one for each loop: same results, and the fastest is chosen."""
+
+    code = """if True:
+        import sys, hashlib, numpy as np
+        sys.path.insert(0, {tests!r})
+        from test_regressions import cfdtd, simple_cfg, build_mesh, Fields, FDTD
+        shape, bc, more = {case!r}
+        for team in (0, 1, 2):
+            cfdtd.CONSTANT_TEAM = team
+            cfg = simple_cfg(shape, bc, geometry=more)
+            fdtd = FDTD(cfg, build_mesh(cfg), Fields(p=np.random.default_rng(0).normal(size=shape)), quiet=True, overwrite=True)
+            tried = set()
+            for _ in range(90):
+                fdtd._eulerian_fluxes()
+                fdtd._selective_filter()
+                tried.add(fdtd.csolver.team.constant)
+            fields = np.array([getattr(fdtd.csolver, name) for name in ('r', 'ru', 'rv', 're')])
+            print('\\nTEAM', len(cfdtd.thread_counts()), np.isfinite(fields).all(), hashlib.md5(fields.tobytes()).hexdigest(), *sorted(tried))
+        """
+
+    def test_teams(self):
+        for case in (((64, 64), 'WWAA', 'obstacles=[((30, 20), (18, 18)), ((0, 50), (20, 14))]\n'), ((28, 32, 64), 'WWPPAA', '')):
+            with self.subTest(case=case):
+                code = self.code.format(tests=str(pathlib.Path(__file__).parent), case=case)
+                output = subprocess.run([sys.executable, '-W', 'ignore', '-c', code], env={**os.environ, 'OMP_NUM_THREADS': '4'},
+                                        capture_output=True, text=True, check=True).stdout
+                counts, finite, fields, *tried = zip(*(line.split(maxsplit=4)[1:] for line in output.splitlines() if line.startswith('TEAM')))
+                self.assertEqual(finite, ('True', ) * 3)
+                self.assertEqual(len(set(fields)), 1)
+                if int(counts[0]) > 2:
+                    self.assertEqual(tried, [('False', 'False True', 'True')])
+
+
 class Impedances(unittest.TestCase):
     """Section `[impedance]`: materials on the walls."""
 
