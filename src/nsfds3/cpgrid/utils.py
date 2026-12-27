@@ -205,8 +205,8 @@ def parse_origin(shape, origin, bc, bz_n):
     if len(origin) != len(shape):
         raise ValueError(f'origin: length {len(shape)} expected')
 
-    if any(i0 >= N for i0, N in zip(origin, shape)):
-        raise ValueError("origin: out of bounds")
+    if any(not 0 <= i0 < N for i0, N in zip(origin, shape)):
+        raise ValueError(f'origin: {origin} is out of bounds, indices of a point of the grid expected')
 
     return origin
 

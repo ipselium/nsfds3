@@ -39,6 +39,7 @@ Fix
 - Views of curvilinear grids with their absorbing zones were cut.
 - misc.resample wrote its file next to the directory of the original one. Wav files of silent probes no longer divide by zero.
 - A geometry file modified twice in a few milliseconds was not read again.
+- Negative values of origin are refused: they were counted from the end of the grid, and positions in meters were wrong.
 - Two sets of obstacles were equal if one was the beginning of the other.
 - Hdf5Wrapper raises OSError if the file can not be read. It stopped the program.
 - A warning is displayed if a source is in an obstacle, or off because on is too short.

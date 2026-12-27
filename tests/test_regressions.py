@@ -2410,6 +2410,11 @@ class MinorErrors(unittest.TestCase):
             misc.resample(str(directory / 'a.b.wav'), 4000, write=True)
         self.assertEqual(wavfile.read(directory / 'a.b_r.wav')[0], 4000)
 
+    def test_origin_out_of_the_grid(self):
+        for origin in ((-5, 0), (0, 40)):
+            with self.subTest(origin), self.assertRaisesRegex(ValueError, 'out of bounds'):
+                CartesianGrid((48, 40), steps=(1., 1.), origin=origin, bc='WAWW')
+
     def test_silent_probe(self):
         with warnings.catch_warnings():
             warnings.simplefilter('error')
