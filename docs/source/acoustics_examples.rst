@@ -184,6 +184,51 @@ Configuration: :download:`moving_solids.conf <examples/acoustics/moving_solids.c
 
    <video src="_static/moving_solids.mp4" width="100%" controls loop muted></video>
 
+Infrasound in the atmosphere
+============================
+
+An explosion on the ground, heard up to 360 km away. The wave goes up, and the wind and the temperature bend it back to the ground from the stratosphere, then from the thermosphere.
+The case is that of Sabatini et al. (Journal of Fluid Mechanics, Volume 859, 2019, their figure 12), with the same source and with the profiles of celerity and wind read on their figure 2.
+The domain follows the wave (section `[atmosphere]`, see :doc:`tuto_config_file` and :doc:`physical_models`).
+
+Configuration: :download:`infrasound.conf <examples/acoustics/infrasound.conf>`, with the profiles :download:`infrasound_celerity.dat <examples/acoustics/infrasound_celerity.dat>` and
+:download:`infrasound_wind.dat <examples/acoustics/infrasound_wind.dat>`. The simulation took 19 hours with 16 threads on a busy computer, with 26 GB of memory and 113 GB on the disk.
+The header of the file gives a lighter version, on a coarser grid. The movie shows the pressure divided by the square root of the density::
+
+   nsfds3 make movie phi -s 660 0 0 -r 2520 -c infrasound.conf
+
+.. raw:: html
+
+   <video src="_static/infrasound.mp4" width="100%" controls loop muted></video>
+
+The steps are 300 m, and 90 m in the article. The waves reach the stations on the ground at the right times, but this grid smooths the shocks, and the peaks are about one third too low:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Station
+     - Arrival
+     - nsfds3, steps of 300 m
+     - Article
+   * - 100 km
+     - first wave
+     - 21.2 Pa at 293 s
+     - 30.8 Pa
+   * - 230 km
+     - from the stratosphere
+     - 47.7 Pa at 798 s
+     - 73 Pa
+   * - 360 km
+     - from the stratosphere
+     - 21.2 Pa at 1167 s
+     - about 33 Pa
+   * - 360 km
+     - from the thermosphere
+     - 6.6 Pa at 1377 s
+     - about 10 Pa
+
+The source of the article also brings mass. This grid does not resolve the flow of dense air that it leaves on the ground, hence `mass source = False` here.
+
 Losses and absorbing materials
 ==============================
 

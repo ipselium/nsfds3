@@ -230,7 +230,7 @@ Propagation over long distances in a stratified and moving atmosphere, at rest o
 :math:`z` in 3d), and the ground is at the altitude 0::
 
    [geometry]
-   shape = (476, 80, 283)
+   shape = (476, 99, 283)
    steps = (600., 600., 600.)
    origin = (80, 0, 0)
    bc = AAWAWA
