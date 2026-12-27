@@ -611,7 +611,7 @@ class BoxSet:
     def __eq__(self, other):
         if not isinstance(other, type(self)):
             raise ValueError(f'Can only compare {type(self).__name__} together')
-        return all(o1 == o2 for o1, o2 in zip(self, other))
+        return len(self) == len(other) and all(o1 == o2 for o1, o2 in zip(self, other))
 
     def __getitem__(self, n):
         return self.subs[n]

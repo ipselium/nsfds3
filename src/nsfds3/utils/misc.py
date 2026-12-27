@@ -228,8 +228,6 @@ def resample(file, target_rate, pad=None, write=False, force_mono=True):
     if not 1 < target_rate < 4.3e6:
         raise ValueError('Sampling rate must be 1 < rate < 4.3e6')
 
-    path = _os.path.dirname(file)
-    filename = _os.path.basename(file).split('.')
     rate, data = _wf.read(file)
     dtype = data.dtype
     duration = data.shape[0]/rate
@@ -258,6 +256,6 @@ def resample(file, target_rate, pad=None, write=False, force_mono=True):
 
     if write:
         print(f'Writing {N} samples at {target_rate} kHz rate...')
-        _wf.write(path + '{}_r.{}'.format(*filename), rate=target_rate, data=data_r)
+        _wf.write('{}_r{}'.format(*_os.path.splitext(file)), rate=target_rate, data=data_r)
 
-    return data_r / abs(data_r).max()
+    return data_r / (abs(data_r).max() or 1)

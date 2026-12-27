@@ -45,9 +45,9 @@ def _load_module(file):
     """Python file given by the user. Two files can have the same name: they are identified by their path, and are executed again
     if they have changed."""
     file = file.resolve()
-    stat = file.stat()
+    content = file.read_bytes()     # Its date is not enough: it can be the same after two close modifications
     version, module = _modules.get(file, (None, None))
-    if version != (stat.st_mtime_ns, stat.st_size):
+    if version != content:
         module = None
     if str(file.parent) not in sys.path:
         sys.path.append(str(file.parent))
@@ -64,13 +64,13 @@ def _load_module(file):
     previous = sys.modules.get(name)
     sys.modules[name] = module
     try:
-        exec(compile(file.read_bytes(), str(file), 'exec'), module.__dict__)
+        exec(compile(content, str(file), 'exec'), module.__dict__)
     except BaseException:
         del sys.modules[name]
         if previous is not None:
             sys.modules[name] = previous
         raise
-    _modules[file] = (stat.st_mtime_ns, stat.st_size), module
+    _modules[file] = content, module
     return module
 
 

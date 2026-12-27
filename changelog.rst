@@ -36,6 +36,10 @@ Fix
 - Without keyboard, questions are replaced by overwrite = True, or by an error that gives the option to use.
 - ns lower than 1 and negative nt are refused. Missing parent directories of the results are created.
 - Display of the probes after a change of nt.
+- Views of curvilinear grids with their absorbing zones were cut.
+- misc.resample wrote its file next to the directory of the original one. Wav files of silent probes no longer divide by zero.
+- A geometry file modified twice in a few milliseconds was not read again.
+- Two sets of obstacles were equal if one was the beginning of the other.
 - Hdf5Wrapper raises OSError if the file can not be read. It stopped the program.
 - A warning is displayed if a source is in an obstacle, or off because on is too short.
 - The path given to file in the configuration file can be written without quotes (../file.py).

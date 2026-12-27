@@ -184,7 +184,8 @@ def read_file(fname, verbose=False):
 def normalize(s, dtype=_np.int16):
     """Normalize wav data."""
     smax = _np.iinfo(dtype).max
-    return (s / abs(s).max() * smax).astype(dtype)
+    peak = abs(s).max(initial=0)
+    return (s / (peak or 1) * smax).astype(dtype)       # A silent signal remains null
 
 
 def probes_to_wavfile(datafile, dtype=_np.int16, path=None):

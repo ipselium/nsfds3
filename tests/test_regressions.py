@@ -44,7 +44,7 @@ from libfds import cfdtd
 from libfds.cfdtd import cFdtd
 from libfds.filters import laplacian, sfilter
 from nsfds3 import main
-from nsfds3.cpgrid import CartesianGrid, CurvilinearGrid, Obstacle, TestCases, build_mesh
+from nsfds3.cpgrid import CartesianGrid, CurvilinearGrid, Obstacle, ObstacleSet, TestCases, build_mesh
 from nsfds3.cpgrid.utils import GridError, grid_from_size
 from nsfds3.graphics import MPLViewer
 from nsfds3.materials import Air
@@ -2387,6 +2387,41 @@ class LostOrBlocked(unittest.TestCase):
             MPLViewer(cfg).probes()
             self.assertEqual(len(plt.gca().lines[0].get_xdata()), 20)
         plt.close('all')
+
+
+class MinorErrors(unittest.TestCase):
+
+    def test_view_of_a_curvilinear_grid(self):
+        msh = CurvilinearGrid((48, 40), steps=(0.01, 0.01), bc='WAWW', curvfunc=lambda x, y: (2 * x + 1, y.copy()))
+        with mock.patch.object(plt, 'show'):
+            for buffer in (True, False):
+                msh.show(buffer=buffer)
+                limits = msh.domain_limits if buffer else msh.buffer_limits
+                np.testing.assert_allclose(plt.gca().get_xlim(), limits[0])
+                np.testing.assert_allclose(plt.gca().get_ylim(), limits[1])
+        plt.close('all')
+
+    def test_resample(self):
+        from scipy.io import wavfile
+        directory = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name)) / 'sounds'
+        directory.mkdir()
+        wavfile.write(directory / 'a.b.wav', 8000, np.arange(800, dtype=np.int16))
+        with contextlib.redirect_stdout(io.StringIO()):
+            misc.resample(str(directory / 'a.b.wav'), 4000, write=True)
+        self.assertEqual(wavfile.read(directory / 'a.b_r.wav')[0], 4000)
+
+    def test_silent_probe(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            self.assertFalse(misc_files.normalize(np.zeros(4)).any())
+        self.assertEqual(misc_files.normalize(np.array([0.5, -1.]))[1], -32767)
+
+    def test_sets_of_obstacles(self):
+        boxes = [Obstacle((8, 8), (6, 6), env=(48, 48)), Obstacle((28, 28), (6, 6), env=(48, 48))]
+        sets = [ObstacleSet((48, 48), 'WWWW', boxes[:n]) for n in (0, 1, 2, 2)]
+        self.assertNotEqual(sets[0], sets[1])
+        self.assertNotEqual(sets[2], sets[1])
+        self.assertEqual(sets[2], sets[3])
 
 
 class DiskFull(unittest.TestCase):

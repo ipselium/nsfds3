@@ -257,8 +257,8 @@ class MeshViewer:
             ax.set_xlim(self.msh.buffer_limits[0])
             ax.set_ylim(self.msh.buffer_limits[1])
         else:
-            ax.set_xlim(self.msh.x.min(), self.msh.x.max())
-            ax.set_ylim(self.msh.y.min(), self.msh.y.max())
+            ax.set_xlim(self.msh.domain_limits[0])
+            ax.set_ylim(self.msh.domain_limits[1])
 
         ax.set_xlabel(r'$x$ [m]')
         ax.set_ylabel(r'$y$ [m]')
