@@ -42,7 +42,6 @@ Example
 import os
 import ast
 import math
-import sys
 import difflib
 import warnings
 import pathlib
@@ -53,11 +52,12 @@ from packaging.version import parse as _parse_version
 from nsfds3.utils import files, misc
 from nsfds3.solver import sources
 from nsfds3.solver.averages import Averages
-from nsfds3.solver.flow import SIDES, Flow
+from nsfds3.solver.flow import Flow
 from nsfds3.solver.jet import Jet
 from nsfds3.solver.atmosphere import Atmosphere
 from nsfds3.solver.immersed import Immersed
 from nsfds3.solver.impedance import Impedance
+from nsfds3.solver.options import OBSOLETE, OPTIONS, SIDES, read_section, written
 from nsfds3.materials import Air, Water
 from nsfds3.cpgrid import Obstacle, utils as cputils
 from matplotlib.ticker import EngFormatter
@@ -862,32 +862,11 @@ class CfgSetup:
     """
 
     _NONE = ('', 'no', 'No', 'none', 'None', None, 'False', 'false', False)
-    # Options of each section
-    _OPTIONS = {
-        'general': ('version', 'quiet', 'mp'),
-        'files': ('directory', 'name', 'overwrite'),
-        'thermophysic': ('medium', 'norm', 'relaxation', 'humidity', 'rho0', 'T0', 'gamma'),
-        'geometry': ('free', 'force', 'file', 'name', 'kwargs', 'obstacles', 'immersed', 'curvname', 'bc', 'shape', 'origin', 'steps', 'size',
-                     'frequency', 'points per wavelength', 'flat', 'stretch', 'bz grid points', 'bz filter order', 'bz stretch order', 'bz stretch factor'),
-        'sources': ('on', 'origin', 'positions', 'S0', 'Bx', 'By', 'Bz', 'kx', 'ky', 'kz', 'k', 'R', 'evolution'),
-        'flow': ('velocity', 'acceleration', 'acceleration frequency', 'walls', 'walls frequency', 'initial'),
-        'jet': Jet.ATTRS,
-        'atmosphere': tuple(name.replace('_', ' ') for name in Atmosphere.ATTRS),
-        'impedance': (*SIDES, 'obstacles'),
-        'probes': ('variables', 'locations', 'positions'),
-        'averages': ('frequency', 'periods', 'start'),
-        'solver': ('resume', 'timings', 'nt', 'duration', 'ns', 'cfl', 'save fields', 'save pressure', 'viscous fluxes', 'isothermal walls', 'wall losses',
-                   'vorticity', 'shock capture', 'les', 'selective filter', 'selective filter n-strength', 'selective filter 0-strength',
-                   'selective filter low-dissipation', 'nan_check'),
-        'graphics': ('figures', 'probes', 'bz', 'bc', 'fps')}
-    _SECTIONS = tuple(_OPTIONS)
-    # Options of the previous versions, without any effect
-    _OBSOLETE = {('sources', 'type'), ('solver', 'mp')}
 
     def __init__(self, cfgfile=None, last=False, verbose=False):
 
         # Global attributes
-        self._version_base = '0.1.0'
+        self._version_base = OPTIONS['general']['version'].default
         self.stencil = 11
         self.verbose = verbose
         self.cpu_count = os.cpu_count()
@@ -947,109 +926,24 @@ class CfgSetup:
 
         cfg = ConfigParser(allow_no_value=True, converters={'lit': self.parse_literal})
 
-        for section in self._SECTIONS:
-            cfg.add_section(section)
-
-        cfg.set('general', 'version', str(self.version)) #str(nsfds3.__version__))
-        cfg.set('general', 'quiet', str(self.quiet))
-        cfg.set('general', 'mp', str(self.mp))
-
-        # Relative to the written file (read back as path / directory): the configuration
-        # keeps working if the project moves.
-        cfg_dir = pathlib.Path(fname).absolute().parent
-        cfg.set('files', 'directory', os.path.relpath(self.files.directory, cfg_dir))
-        cfg.set('files', 'name', str(self.files.name))
-        cfg.set('files', 'overwrite', str(self.files.overwrite))
-
-        cfg.set('thermophysic', 'medium', self.tp.medium)
-        cfg.set('thermophysic', 'norm', str(self.tp.norm))
-        cfg.set('thermophysic', 'relaxation', str(self.relaxation))
-        cfg.set('thermophysic', 'humidity', str(self.humidity))
-        cfg.set('thermophysic', 'rho0', str(self.tp._rho0))
-        cfg.set('thermophysic', 't0', str(self.tp.T0 - self.tp.Tref))
-        cfg.set('thermophysic', 'gamma', str(self.tp.gamma))
-
-        cfg.set('geometry', 'free', str(self.geo.free))
-        cfg.set('geometry', 'force', str(self.geo.force))
-        cfg.set('geometry', 'file', str(self.geo.file))
-        cfg.set('geometry', 'name', str(self.geo.name))
-        cfg.set('geometry', 'kwargs', str(self.geo.kwargs))
-        cfg.set('geometry', 'obstacles', self._format_boxes(self.geo.boxes))
-        cfg.set('geometry', 'immersed', str(self.geo.immersed))
-        cfg.set('geometry', 'curvname', str(self.geo.curvname))
-        cfg.set('geometry', 'bc', str(self.geo._bc))
-        cfg.set('geometry', 'shape', str(self.geo._shape))
-        cfg.set('geometry', 'origin', str(self.geo._origin))
-        cfg.set('geometry', 'steps', str(self.geo._steps))
-        cfg.set('geometry', 'flat', str(self.geo.flat))
-        cfg.set('geometry', 'stretch', str(self.geo.stretch))
-        cfg.set('geometry', 'bz grid points', str(self.geo.bz_n))
-        cfg.set('geometry', 'bz filter order', str(self.geo.bz_filter_order))
-        cfg.set('geometry', 'bz stretch order', str(self.geo.bz_stretch_order))
-        cfg.set('geometry', 'bz stretch factor', str(self.geo.bz_stretch_factor))
-
-        cfg.set('sources', 'on', str(self.src.on))
-        cfg.set('sources', 'origin', str(self.src._origin))
-        cfg.set('sources', 'S0', str(self.src.S0))
-        cfg.set('sources', 'Bx', str(self.src.Bx))
-        cfg.set('sources', 'By', str(self.src.By))
-        cfg.set('sources', 'Bz', str(self.src.Bz))
-        cfg.set('sources', 'kx', str(self.src.kx))
-        cfg.set('sources', 'ky', str(self.src.ky))
-        cfg.set('sources', 'kz', str(self.src.kz))
-        cfg.set('sources', 'k', str(self.src.k))
-        cfg.set('sources', 'R', str(self.src.Rx))
         evolution = tuple(getattr(e, 'description', e.__name__) if callable(e) else e for e in self.src.evolution)
-        cfg.set('sources', 'evolution', str(evolution))
+        special = {
+            # Relative to the written file (read back as path / directory): the configuration keeps working if the project moves.
+            ('files', 'directory'): os.path.relpath(self.files.directory, pathlib.Path(fname).absolute().parent),
+            ('thermophysic', 'T0'): self.tp.T0 - self.tp.Tref,
+            ('geometry', 'obstacles'): self._format_boxes(self.geo.boxes),
+            ('sources', 'evolution'): evolution,
+            ('flow', 'walls'): self.flow.walls or None,
+            **{('impedance', side): self.impedance.sides.get(side) for side in SIDES},
+            ('impedance', 'obstacles'): self.impedance.obstacles if any(self.impedance.obstacles) else None}
 
-        cfg.set('flow', 'velocity', str(self.flow.velocity))
-        cfg.set('flow', 'acceleration', str(self.flow.acceleration))
-        cfg.set('flow', 'acceleration frequency', str(self.flow.acceleration_frequency))
-        cfg.set('flow', 'walls', str(self.flow.walls or None))
-        cfg.set('flow', 'walls frequency', str(self.flow.walls_frequency))
-        cfg.set('flow', 'initial', str(self.flow.initial))
-
-        for name in Jet.ATTRS:
-            cfg.set('jet', name, str(getattr(self.jet, name)))
-
-        for name in Atmosphere.ATTRS:
-            cfg.set('atmosphere', name.replace('_', ' '), str(getattr(self.atmosphere, name)))
-
-        for side in SIDES:
-            cfg.set('impedance', side, str(self.impedance.sides.get(side)))
-        cfg.set('impedance', 'obstacles', str(self.impedance.obstacles if any(self.impedance.obstacles) else None))
-
-        cfg.set('probes', 'variables', str(self.prb.vars))
-        cfg.set('probes', 'locations', str(self.prb._locs))
-
-        cfg.set('averages', 'frequency', str(self.avg.frequency))
-        cfg.set('averages', 'periods', str(self.avg.periods))
-        cfg.set('averages', 'start', str(self.avg.start))
-
-        cfg.set('solver', 'resume', str(self.sol.resume))
-        cfg.set('solver', 'timings', str(self.sol.timings))
-        cfg.set('solver', 'nt', str(self.sol.nt))
-        cfg.set('solver', 'ns', str(self.sol.ns))
-        cfg.set('solver', 'cfl', str(self.sol.cfl))
-        cfg.set('solver', 'save fields', str(self.sol.save))
-        cfg.set('solver', 'save pressure', str(self.sol.save_p))
-        cfg.set('solver', 'viscous fluxes', str(self.sol.vsc))
-        cfg.set('solver', 'isothermal walls', str(self.sol.iso))
-        cfg.set('solver', 'wall losses', str(self.sol.losses))
-        cfg.set('solver', 'selective filter low-dissipation', str(self.sol.flt_ld))
-        cfg.set('solver', 'vorticity', str(self.sol.vrt))
-        cfg.set('solver', 'shock capture', str(self.sol.cpt))
-        cfg.set('solver', 'les', str(self.sol.les))
-        cfg.set('solver', 'selective filter', str(self.sol.flt))
-        cfg.set('solver', 'selective filter n-strength', str(self.sol.xnu_n))
-        cfg.set('solver', 'selective filter 0-strength', str(self.sol.xnu_0))
-        cfg.set('solver', 'nan_check', str(self.sol.nan_check))
-
-        cfg.set('graphics', 'figures', str(self.gra.fig))
-        cfg.set('graphics', 'probes', str(self.gra.prb))
-        cfg.set('graphics', 'bz', str(self.gra.bz))
-        cfg.set('graphics', 'bc', str(self.gra.bc))
-        cfg.set('graphics', 'fps', str(self.gra.fps))
+        for section, options in OPTIONS.items():
+            cfg.add_section(section)
+            for name, option in options.items():
+                if (section, name) in special:
+                    cfg.set(section, name, str(special[section, name]))
+                elif option.attribute:
+                    cfg.set(section, name, written(self, option))
 
         fname = files.set_extension(fname, '.conf')
         if fname.parent:
@@ -1086,11 +980,11 @@ class CfgSetup:
     def _check_options(self):
         """Raise ValueError if a section or an option does not exist: it would be ignored."""
         for section in self._cfg.sections():
-            if section not in self._OPTIONS:
-                raise ValueError(f'[{section}]: unknown section{self._closest(section, self._SECTIONS)}')
-            names = {name.lower(): name for name in self._OPTIONS[section]}
+            if section not in OPTIONS:
+                raise ValueError(f'[{section}]: unknown section{self._closest(section, OPTIONS)}')
+            names = {name.lower(): name for name in OPTIONS[section]}
             for name, value in self._cfg.items(section, raw=True):
-                if name not in names and (section, name) not in self._OBSOLETE and value not in (None, '', 'None'):
+                if name not in names and (section, name) not in OBSOLETE and value not in (None, '', 'None'):
                     raise ValueError(f'[{section}] {name}: unknown option{self._closest(name, names)}')
 
     @staticmethod
@@ -1105,7 +999,7 @@ class CfgSetup:
         self._check_options()
 
         # Create each section that does not exist in the configuration
-        for section in self._SECTIONS:
+        for section in OPTIONS:
             if not self._cfg.has_section(section):
                 self._cfg.add_section(section)
 
@@ -1163,29 +1057,29 @@ class CfgSetup:
 
     def _get_fluid(self):
         """Fluid described in the section [thermophysic]."""
-        CFG_THP = self._cfg['thermophysic']
-        medium = CFG_THP.get('medium', 'air').lower()
+        CFG_THP = read_section(self._cfg, 'thermophysic')
+        medium = CFG_THP['medium'].lower()
         if medium not in ('air', 'water'):
             raise ValueError(f'medium: air or water expected, not {medium}')
         fluid, rho0, gamma = (Water, 998.2, 7.15) if medium == 'water' else (Air, 1.2, 1.4)
-        return fluid(rho0=CFG_THP.getfloat('rho0', rho0),
-                     T0=CFG_THP.getfloat('T0', 20),
-                     gamma=CFG_THP.getfloat('gamma', gamma),
-                     norm=CFG_THP.getboolean('norm', False))
+        return fluid(rho0=CFG_THP.get('rho0', rho0),
+                     T0=CFG_THP['T0'],
+                     gamma=CFG_THP.get('gamma', gamma),
+                     norm=CFG_THP['norm'])
 
     def _get_grid(self):
         """Shape, steps, origin and boundary conditions, given directly or deduced from the size of the domain."""
-        CFG_GEO = self._cfg['geometry']
-        size, frequency = CFG_GEO.getlit('size', None), CFG_GEO.getfloat('frequency', 0.)
+        CFG_GEO = read_section(self._cfg, 'geometry')
+        size, frequency = CFG_GEO['size'], CFG_GEO['frequency']
         if size is None:
             if frequency:
                 raise ValueError('frequency (geometry): it is only used with `size`')
-            return (CFG_GEO.getlit('shape', (128, 96, 32)), CFG_GEO.getlit('steps', (1., 1., 1.)),
-                    CFG_GEO.getlit('origin', None), CFG_GEO.get('bc', 'WWWWWW').upper())
+            return (CFG_GEO['shape'], CFG_GEO['steps'],
+                    CFG_GEO['origin'], CFG_GEO['bc'].upper())
 
-        steps, points = CFG_GEO.getlit('steps', None), CFG_GEO.getfloat('points per wavelength', 20.)
+        steps, points = CFG_GEO.get('steps', None), CFG_GEO['points per wavelength']
         for name in ('shape', 'origin', 'flat', 'stretch'):
-            if CFG_GEO.getlit(name, None) is not None:
+            if CFG_GEO.get(name, None) is not None:
                 raise ValueError(f'size: it replaces `shape` and `origin`, and can not be used with `{name}`')
         if (steps is None) == (not frequency):
             raise ValueError('size: give either `frequency`, the highest one of the waves, or `steps`')
@@ -1193,14 +1087,14 @@ class CfgSetup:
             raise ValueError('size: `frequency` must be positive, and `points per wavelength` larger than 4')
         bc = CFG_GEO.get('bc', 'WW' * len(size) if isinstance(size, (tuple, list)) else 'WWWW').upper()
         step = steps if steps is not None else self._get_fluid()._c0 / (frequency * points)
-        return *cputils.grid_from_size(size, step, bc, CFG_GEO.getint('bz grid points', 20)), bc
+        return *cputils.grid_from_size(size, step, bc, CFG_GEO['bz grid points']), bc
 
     def _get_points(self, section, name):
         """Points of a section given in meters by the option `positions`, or directly by their indices."""
-        positions = self._cfg[section].getlit('positions', None)
+        positions = read_section(self._cfg, section)['positions']
         if positions is None:
             return None
-        if self._cfg[section].getlit(name, None) is not None:
+        if read_section(self._cfg, section).get(name, None) is not None:
             raise ValueError(f'{section}: give either `positions` or `{name}`')
         if self.geo.flat or self.geo.stretch or self.geo.curvname:
             raise ValueError(f'{section}: `positions` is not available with `flat`, `stretch` or `curvname`')
@@ -1215,66 +1109,66 @@ class CfgSetup:
     def _get_parameters(self):
         """Parse all simulation parameters."""
 
-        CFG_GNL = self._cfg['general']
+        CFG_GNL = read_section(self._cfg, 'general')
         self._version = CFG_GNL.get('version', self._version_base)
-        self.quiet = CFG_GNL.getboolean('quiet', False)
-        self.mp = CFG_GNL.getboolean('mp', True)
+        self.quiet = CFG_GNL['quiet']
+        self.mp = CFG_GNL['mp']
 
-        CFG_FILES = self._cfg['files']
+        CFG_FILES = read_section(self._cfg, 'files')
         self.files = Files(path=self.path,
-                           directory=self.path / pathlib.Path(CFG_FILES.get('directory', 'data/')),
+                           directory=self.path / pathlib.Path(CFG_FILES['directory']),
                            name=files.set_extension(CFG_FILES.get('name', self.cfgfile.stem), '.hdf5'),
-                           overwrite=CFG_FILES.getboolean('overwrite', False),
+                           overwrite=CFG_FILES['overwrite'],
                            verbose=self.verbose)
 
-        CFG_GEO = self._cfg['geometry']
+        CFG_GEO = read_section(self._cfg, 'geometry')
         shape, steps, origin, bc = self._get_grid()
         self.geo = Geometry(shape=shape,
                             steps=steps,
                             origin=origin,
                             bc=bc,
-                            flat=CFG_GEO.getlit('flat', None),
+                            flat=CFG_GEO['flat'],
                             path=self.path,
-                            file=CFG_GEO.getlit('file', None),
-                            name=CFG_GEO.getlit('name', None),
-                            kwargs=CFG_GEO.getlit('kwargs', None),
-                            curvname=CFG_GEO.getlit('curvname', None),
-                            bz_n=CFG_GEO.getint('bz grid points', 20),
-                            bz_filter_order=CFG_GEO.getfloat('bz filter order', 3.),
-                            bz_stretch_factor=CFG_GEO.getfloat('bz stretch factor', 2.),
-                            bz_stretch_order=CFG_GEO.getfloat('bz stretch order', 3.),
+                            file=CFG_GEO['file'],
+                            name=CFG_GEO['name'],
+                            kwargs=CFG_GEO['kwargs'],
+                            curvname=CFG_GEO['curvname'],
+                            bz_n=CFG_GEO['bz grid points'],
+                            bz_filter_order=CFG_GEO['bz filter order'],
+                            bz_stretch_factor=CFG_GEO['bz stretch factor'],
+                            bz_stretch_order=CFG_GEO['bz stretch order'],
                             stencil=self.stencil,
-                            force=CFG_GEO.getboolean('force', False),
-                            free=CFG_GEO.getboolean('free', True),
-                            obstacles=CFG_GEO.getlit('obstacles', None),
-                            stretch=CFG_GEO.getlit('stretch', None),
-                            immersed=CFG_GEO.getlit('immersed', None))
+                            force=CFG_GEO['force'],
+                            free=CFG_GEO['free'],
+                            obstacles=CFG_GEO['obstacles'],
+                            stretch=CFG_GEO['stretch'],
+                            immersed=CFG_GEO['immersed'])
 
-        CFG_SOL = self._cfg['solver']
-        les = CFG_SOL.getboolean('les', False)
-        self.sol = Solver(vsc=CFG_SOL.getboolean('viscous fluxes', True),
-                          cpt=CFG_SOL.getboolean('shock capture', True),
-                          vrt=CFG_SOL.getboolean('vorticity', True),
-                          flt=CFG_SOL.getboolean('selective filter', True),
-                          xnu_n=CFG_SOL.getfloat('selective filter n-strength', 0.99 if les else 0.4),
-                          xnu_0=CFG_SOL.getfloat('selective filter 0-strength', 0.01),
-                          nt=CFG_SOL.getint('nt', 50),
-                          ns=CFG_SOL.getint('ns', 10),
-                          cfl=CFG_SOL.getfloat('cfl', 0.5),
-                          save=CFG_SOL.getboolean('save fields', True),
-                          save_p=CFG_SOL.getboolean('save pressure', True),
-                          timings=CFG_SOL.getboolean('timings', False),
-                          nan_check=CFG_SOL.getboolean('nan_check', True),
-                          resume=CFG_SOL.getboolean('resume', False),
-                          iso=CFG_SOL.getboolean('isothermal walls', False),
-                          losses=CFG_SOL.getboolean('wall losses', False),
-                          flt_ld=CFG_SOL.getboolean('selective filter low-dissipation', les),
+        CFG_SOL = read_section(self._cfg, 'solver')
+        les = CFG_SOL['les']
+        self.sol = Solver(vsc=CFG_SOL['viscous fluxes'],
+                          cpt=CFG_SOL['shock capture'],
+                          vrt=CFG_SOL['vorticity'],
+                          flt=CFG_SOL['selective filter'],
+                          xnu_n=CFG_SOL.get('selective filter n-strength', 0.99 if les else 0.4),
+                          xnu_0=CFG_SOL['selective filter 0-strength'],
+                          nt=CFG_SOL['nt'],
+                          ns=CFG_SOL['ns'],
+                          cfl=CFG_SOL['cfl'],
+                          save=CFG_SOL['save fields'],
+                          save_p=CFG_SOL['save pressure'],
+                          timings=CFG_SOL['timings'],
+                          nan_check=CFG_SOL['nan_check'],
+                          resume=CFG_SOL['resume'],
+                          iso=CFG_SOL['isothermal walls'],
+                          losses=CFG_SOL['wall losses'],
+                          flt_ld=CFG_SOL.get('selective filter low-dissipation', les),
                           les=les,
                           )
 
-        CFG_SRC = self._cfg['sources']
-        _cfg = CFG_SRC.getlit('evolution', ())
-        file = CFG_GEO.getlit('file', None)
+        CFG_SRC = read_section(self._cfg, 'sources')
+        _cfg = CFG_SRC['evolution']
+        file = CFG_GEO['file']
         file = '' if file is None else file
         # Given alone, it is the evolution of all the sources
         alone = not isinstance(_cfg, (tuple, list)) or len(_cfg) == 2 and _cfg[0] == 'explosion'
@@ -1293,17 +1187,17 @@ class CfgSetup:
         evolution = evolution[0] if alone else evolution
 
         self.src = sources.SourceSet(shape=self.geo._shape,
-                                     origin=self._get_points('sources', 'origin') or CFG_SRC.getlit('origin', (tuple(int(n/2) for n in self.geo._shape), )),
-                                     S0=CFG_SRC.getlit('S0', ()),
-                                     Bx=CFG_SRC.getlit('Bx', ()),
-                                     By=CFG_SRC.getlit('By', ()),
-                                     Bz=CFG_SRC.getlit('Bz', ()),
-                                     kx=CFG_SRC.getlit('kx', ()),
-                                     ky=CFG_SRC.getlit('ky', ()),
-                                     kz=CFG_SRC.getlit('kz', ()),
-                                     k=CFG_SRC.getlit('k', ()),
-                                     Rx=CFG_SRC.getlit('R', ()),
-                                     on=CFG_SRC.getlit('on', True),
+                                     origin=self._get_points('sources', 'origin') or CFG_SRC.get('origin', (tuple(int(n/2) for n in self.geo._shape), )),
+                                     S0=CFG_SRC['S0'],
+                                     Bx=CFG_SRC['Bx'],
+                                     By=CFG_SRC['By'],
+                                     Bz=CFG_SRC['Bz'],
+                                     kx=CFG_SRC['kx'],
+                                     ky=CFG_SRC['ky'],
+                                     kz=CFG_SRC['kz'],
+                                     k=CFG_SRC['k'],
+                                     Rx=CFG_SRC['R'],
+                                     on=CFG_SRC['on'],
                                      evolution=evolution,
                                      flat=self.geo.flat,
                                      )
@@ -1311,51 +1205,51 @@ class CfgSetup:
             if any(all(i in r for i, r in zip(src.origin, obs.rin)) for obs in self.geo.obstacles):
                 warnings.warn(f'sources: the source at {tuple(src.origin)} is in an obstacle')
 
-        CFG_FLOW = self._cfg['flow']
-        self.flow = Flow(velocity=CFG_FLOW.getlit('velocity', None),
-                         acceleration=CFG_FLOW.getlit('acceleration', None),
-                         acceleration_frequency=CFG_FLOW.getfloat('acceleration frequency', 0.),
-                         walls=CFG_FLOW.getlit('walls', None),
-                         walls_frequency=CFG_FLOW.getfloat('walls frequency', 0.),
-                         initial=CFG_FLOW.getlit('initial', None),
+        CFG_FLOW = read_section(self._cfg, 'flow')
+        self.flow = Flow(velocity=CFG_FLOW['velocity'],
+                         acceleration=CFG_FLOW['acceleration'],
+                         acceleration_frequency=CFG_FLOW['acceleration frequency'],
+                         walls=CFG_FLOW['walls'],
+                         walls_frequency=CFG_FLOW['walls frequency'],
+                         initial=CFG_FLOW['initial'],
                          file=self.path / file if file else None,
                          geo=self.geo,
                          vsc=self.sol.vsc)
 
-        CFG_JET = self._cfg['jet']
-        self.jet = Jet(velocity=CFG_JET.getfloat('velocity', 0.),
-                       radius=CFG_JET.getfloat('radius', 0.),
-                       center=CFG_JET.getlit('center', None),
-                       thickness=CFG_JET.getlit('thickness', None),
-                       temperature=CFG_JET.getlit('temperature', None),
-                       pressure=CFG_JET.getfloat('pressure', 1.),
-                       excitation=CFG_JET.getfloat('excitation', 0.02),
-                       plane=CFG_JET.getboolean('plane', False),
+        CFG_JET = read_section(self._cfg, 'jet')
+        self.jet = Jet(velocity=CFG_JET['velocity'],
+                       radius=CFG_JET['radius'],
+                       center=CFG_JET['center'],
+                       thickness=CFG_JET['thickness'],
+                       temperature=CFG_JET['temperature'],
+                       pressure=CFG_JET['pressure'],
+                       excitation=CFG_JET['excitation'],
+                       plane=CFG_JET['plane'],
                        geo=self.geo)
 
-        CFG_IMP = self._cfg['impedance']
-        self.impedance = Impedance(sides={side: CFG_IMP.getlit(side, None) for side in SIDES},
-                                   obstacles=CFG_IMP.getlit('obstacles', None),
+        CFG_IMP = read_section(self._cfg, 'impedance')
+        self.impedance = Impedance(sides={side: CFG_IMP[side] for side in SIDES},
+                                   obstacles=CFG_IMP['obstacles'],
                                    geo=self.geo,
                                    vsc=self.sol.vsc)
 
-        CFG_THP = self._cfg['thermophysic']
-        medium = CFG_THP.get('medium', 'air').lower()
+        CFG_THP = read_section(self._cfg, 'thermophysic')
+        medium = CFG_THP['medium'].lower()
         if self.sol.losses and self.sol.vsc:
             raise ValueError('wall losses: this model replaces the boundary layers, and needs `viscous fluxes = False`')
         if medium == 'water' and self.sol.iso:
             raise ValueError('isothermal walls: not available in water, whose temperature is not computed')
         self.tp = self._get_fluid()
-        duration = CFG_SOL.getfloat('duration', 0.)
+        duration = CFG_SOL['duration']
         if duration:
-            if CFG_SOL.get('nt', None) is not None:
+            if CFG_SOL.given('nt'):
                 raise ValueError('solver: give either `duration` or `nt`')
             if duration < 0:
                 raise ValueError('duration: positive value expected')
             self.sol.nt = iterations(duration, self.seconds, self.sol.ns)
 
-        self.relaxation = CFG_THP.getboolean('relaxation', False)
-        self.humidity = CFG_THP.getfloat('humidity', 50.)
+        self.relaxation = CFG_THP['relaxation']
+        self.humidity = CFG_THP['humidity']
         if not 0 <= self.humidity <= 100:
             raise ValueError('humidity: relative humidity must be between 0 and 100 %')
         if self.relaxation and medium == 'water':
@@ -1365,15 +1259,15 @@ class CfgSetup:
         if self.jet and (medium == 'water' or self.relaxation):
             raise ValueError('jet: only available in air, without `relaxation`')
 
-        CFG_ATM = self._cfg['atmosphere']
-        self.atmosphere = Atmosphere(gravity=CFG_ATM.getfloat('gravity', 0.),
-                                     celerity=CFG_ATM.getlit('celerity', None),
-                                     wind=CFG_ATM.getlit('wind', None),
-                                     crosswind=CFG_ATM.getlit('crosswind', None),
-                                     mass_source=CFG_ATM.getboolean('mass source', True),
-                                     shock_strength=CFG_ATM.getfloat('shock strength', 0.25),
-                                     window_velocity=CFG_ATM.getfloat('window velocity', 0.),
-                                     window_start=CFG_ATM.getfloat('window start', 0.),
+        CFG_ATM = read_section(self._cfg, 'atmosphere')
+        self.atmosphere = Atmosphere(gravity=CFG_ATM['gravity'],
+                                     celerity=CFG_ATM['celerity'],
+                                     wind=CFG_ATM['wind'],
+                                     crosswind=CFG_ATM['crosswind'],
+                                     mass_source=CFG_ATM['mass source'],
+                                     shock_strength=CFG_ATM['shock strength'],
+                                     window_velocity=CFG_ATM['window velocity'],
+                                     window_start=CFG_ATM['window start'],
                                      path=self.path,
                                      geo=self.geo)
         if self.atmosphere:
@@ -1386,19 +1280,19 @@ class CfgSetup:
 
         self.geo.immersed.check(self)
 
-        CFG_PRB = self._cfg['probes']
+        CFG_PRB = read_section(self._cfg, 'probes')
         # Probes do not move with the domain: they can be beyond its initial position
         travel = self.atmosphere.shift(self.geo.steps[0], self.sol.nt, self.dt)
-        self.prb = Probes(vars=CFG_PRB.getlit('variables', ()),
-                          locs=self._get_points('probes', 'locations') or CFG_PRB.getlit('locations', ()),
+        self.prb = Probes(vars=CFG_PRB['variables'],
+                          locs=self._get_points('probes', 'locations') or CFG_PRB['locations'],
                           shape=(self.geo._shape[0] + travel, *self.geo._shape[1:]),
                           flat=self.geo.flat,
                           )
 
-        CFG_AVG = self._cfg['averages']
-        self.avg = Averages(frequency=CFG_AVG.getfloat('frequency', 0.),
-                            periods=CFG_AVG.getint('periods', 1),
-                            start=CFG_AVG.getint('start', 0))
+        CFG_AVG = read_section(self._cfg, 'averages')
+        self.avg = Averages(frequency=CFG_AVG['frequency'],
+                            periods=CFG_AVG['periods'],
+                            start=CFG_AVG['start'])
         if self.avg:
             self.avg.check(self.seconds, self.sol.nt)
             if self.atmosphere.window_velocity:
@@ -1407,22 +1301,21 @@ class CfgSetup:
         if self.impedance:
             self.impedance.check(self.tp, self.dt, self.sol.cfl, self.frequencies[1])
 
-        CFG_FIGS = self._cfg['graphics']
-        self.gra = Graphics(fig=CFG_FIGS.getboolean('figures', True),
-                            prb=CFG_FIGS.getboolean('probes', True),
-                            bz=CFG_FIGS.getboolean('bz', True),
-                            bc=CFG_FIGS.getboolean('bc', True),
-                            fps=CFG_FIGS.getint('fps', 24)
+        CFG_FIGS = read_section(self._cfg, 'graphics')
+        self.gra = Graphics(fig=CFG_FIGS['figures'],
+                            prb=CFG_FIGS['probes'],
+                            bz=CFG_FIGS['bz'],
+                            bc=CFG_FIGS['bc'],
+                            fps=CFG_FIGS['fps']
                             )
 
     def check_version(self):
         """Check version of the configuration."""
-        version = self._cfg['general'].get('version', self._version_base)
+        version = read_section(self._cfg, 'general')['version']
         version_ok = _parse_version(version) >= _parse_version(self._version_base)
 
         if not version_ok:
-            print(f'[bold bright_magenta]Config file version must be >= {self._version_base}')
-            sys.exit(1)
+            raise ValueError(f'version: it must be at least {self._version_base}, not {version}')
 
     @staticmethod
     def _format_boxes(boxes):

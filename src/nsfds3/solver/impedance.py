@@ -9,7 +9,7 @@ The admittance 1 / Z is written as direct + sum(residues / (i omega - poles)): e
 import numpy as np
 from rich import print
 
-from nsfds3.solver.flow import SIDES
+from nsfds3.solver.options import SIDES
 
 
 class Material:

@@ -28,7 +28,6 @@ Some helper classes and functions to represent meshes graphically.
     * `PlyViewer` : Mesh/ComputationDomain viewer using Plotly.
 """
 
-import sys
 import pathlib
 import time
 import numpy as _np
@@ -53,7 +52,7 @@ from libfds.cfdtd import cFdtd2d, cFdtd3d
 cmap = cmap_jet()
 
 
-class ViewerError(Exception):
+class ViewerError(RuntimeError):
     """Exception raised from the viewer."""
 
 
@@ -681,8 +680,7 @@ class MPLViewer(MeshViewer):
         kwargs = dict_update(self.dkwargs, kwargs)
 
         if not isinstance(self.data, Hdf5Wrapper):
-            print('movie method only available for Hdf5Wrapper')
-            sys.exit(1)
+            raise ViewerError('movie: only available from the results of a simulation (hdf5 file)')
 
         # Handle decimate options
         if decimate is True:
@@ -745,8 +743,7 @@ class MPLViewer(MeshViewer):
         """Plot acoustic pressure at probe locations."""
 
         if not isinstance(self.data, Hdf5Wrapper):
-            print('probes method only available for Hdf5Wrapper')
-            sys.exit(1)
+            raise ViewerError('probes: only available from the results of a simulation (hdf5 file)')
 
         locs = self.data.get_dataset('probe_locations').tolist()
 

@@ -28,7 +28,6 @@ setup and run the simulation.
 """
 
 import re
-import sys
 import pickle
 import signal
 import threading
@@ -60,6 +59,10 @@ from nsfds3.solver.relaxation import Relaxation
 from nsfds3.solver.walls import Walls
 
 
+class Diverged(RuntimeError):
+    """The simulation has diverged."""
+
+
 class FDTD:
     """Solve Navier-Stokes equations using Finite Difference Time Domain (FDTD) technique.
 
@@ -78,7 +81,11 @@ class FDTD:
     overwrite: bool
         If True, automatically overwrite files
     nan_check: bool
-        If True (default), exit simulation when nan are encountered. The fields that contain them are not saved.
+        If True (default), raise :py:class:`Diverged` when nan are encountered. The fields that contain them are not saved.
+    ask: callable, optional
+        Function that asks whether existing results must be replaced or continued. See :py:func:`nsfds3.utils.misc.ask`.
+        :py:class:`nsfds3.utils.misc.Cancelled` is raised if the answer is no.
+        None to never ask: an error is raised if the configuration does not give the answer.
 
     Notes
     -----
@@ -105,7 +112,7 @@ class FDTD:
            approche curviligne d’ordre élevé », 2005.
     """
 
-    def __init__(self, cfg, msh, ics=None, quiet=None, timings=None, overwrite=None, nan_check=None):
+    def __init__(self, cfg, msh, ics=None, quiet=None, timings=None, overwrite=None, nan_check=None, ask=misc.ask):
 
         # Initialize configuration & mesh (slow because of pickle loading)
         self.cfg = cfg
@@ -113,7 +120,8 @@ class FDTD:
 
         # ICS : Here CustomInitialCondition can take time because of loading pickles
         # Must be done before save_objects() that overwrites cfg/msh of the previous run
-        self.ics = ics if ics is not None else CustomInitialConditions(cfg, msh)
+        self.ics = ics if ics is not None else CustomInitialConditions(cfg, msh, ask=ask)
+        self._ask = ask or misc.unanswered
 
         # Arguments
         self.quiet = quiet if isinstance(quiet, bool) else self.cfg.quiet
@@ -318,16 +326,15 @@ class FDTD:
                 print(f"{desc}")
 
     def _check_nan(self, period=10):
-        """Exit if the simulation has diverged. Must be called before saving: previous saves are kept, and the last fields are not saved."""
+        """Raise Diverged if the simulation has diverged. Must be called before saving: previous saves are kept, and the last fields are not saved."""
         it = self.cfg.sol.it
         if not self.nan_check or (it % period and it % self.cfg.sol.ns and it != self.cfg.sol.nt) or numpy.isfinite(self.csolver.residual()):
             return
         self._diverged = True
         loc = numpy.argwhere(~numpy.isfinite(self.csolver.p))
         loc = f' at {tuple(int(i) for i in loc[0])}' if len(loc) else ''
-        print(f'[bold bright_magenta]Simulation has diverged: NaN encountered{loc} (iteration {it}, t = {it * self.cfg.dt:.4g} s) : exiting simulation.\n'
-              'Results of the previous iterations are kept. The time step may be too large (`cfl`), or the filters too weak.')
-        sys.exit(1)
+        raise Diverged(f'Simulation has diverged: NaN encountered{loc} (iteration {it}, t = {it * self.cfg.dt:.4g} s).\n'
+                       'Results of the previous iterations are kept. The time step may be too large (`cfl`), or the filters too weak.')
 
     @contextlib.contextmanager
     def _whole_iterations(self):
@@ -628,9 +635,9 @@ class FDTD:
     def _init_save_old(self):
         """Init old save file."""
         if not self.overwrite:
-            overwrite = misc.ask(misc.Confirm, f'[blink]Confirm appending results to {self.cfg.files.data_path}[/] ?', needs='`overwrite = True`')
+            overwrite = self._ask(misc.Confirm, f'[blink]Confirm appending results to {self.cfg.files.data_path}[/] ?', needs='`overwrite = True`')
             if not overwrite:
-                sys.exit(0)
+                raise misc.Cancelled(f'{self.cfg.files.data_path} has not been modified')
 
         with h5py.File(self.cfg.files.data_path, 'r+') as self.sfile:
             self.sfile.attrs['nt'] = self.cfg.sol.nt
@@ -663,9 +670,9 @@ class FDTD:
         if self.cfg.files.data_path.is_file() and not self.overwrite:
             msg1 = f'[bold red]{self.cfg.files.data_path}[/] already exists. \n'
             msg2 = f'[blink]Overwrite to start new simulation ?'
-            overwrite = misc.ask(misc.Confirm, msg1 + msg2, needs='`overwrite = True`')
+            overwrite = self._ask(misc.Confirm, msg1 + msg2, needs='`overwrite = True`')
             if not overwrite:
-                sys.exit(0)
+                raise misc.Cancelled(f'{self.cfg.files.data_path} has not been modified')
 
         with h5py.File(self.cfg.files.data_path, 'w') as self.sfile:
             self.sfile.attrs['vorticity'] = self.cfg.sol.vrt

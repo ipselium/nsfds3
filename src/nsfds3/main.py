@@ -38,6 +38,7 @@ from nsfds3.cpgrid import build_mesh
 from nsfds3.solver import CfgSetup, FDTD
 from nsfds3.utils import get_objects, headers, probes_to_wavfile
 from nsfds3.utils.files import set_extension
+from nsfds3.utils.misc import Cancelled
 from nsfds3.graphics import MPLViewer
 from nsfds3.graphics.preview import preview
 from nsfds3.solver.immersed import PlacementError
@@ -258,6 +259,8 @@ def main():
         except PlacementError as error:
             print(f'[bold red]{escape(str(error))}[/]\n\n`nsfds3 show grid` draws the obstacles and their trajectories.')
             sys.exit(1)
+        except Cancelled as answer:
+            print(escape(str(answer)))
         except (OSError, RuntimeError) as error:
             print(f'[bold red]{escape(str(error))}[/]')
             sys.exit(1)

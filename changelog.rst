@@ -40,6 +40,9 @@ Fix
 - misc.resample wrote its file next to the directory of the original one. Wav files of silent probes no longer divide by zero.
 - A geometry file modified twice in a few milliseconds was not read again.
 - Negative values of origin are refused: they were counted from the end of the grid, and positions in meters were wrong.
+- The library no longer exits by itself: a simulation that diverges raises Diverged, a refused question raises Cancelled, and wrong versions
+  or viewers raise an error. The command line displays them. The questions are asked by the argument ask of FDTD, or never if it is None.
+- solver.options is the only list of the options of the configuration file, with their types and default values.
 - Two sets of obstacles were equal if one was the beginning of the other.
 - Hdf5Wrapper raises OSError if the file can not be read. It stopped the program.
 - A warning is displayed if a source is in an obstacle, or off because on is too short.

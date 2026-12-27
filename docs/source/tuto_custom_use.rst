@@ -152,6 +152,26 @@ These objects contain in particular :
 - ... and many other parameters.
 
 
+Errors and questions
+====================
+
+A simulation that diverges raises :py:class:`nsfds3.solver.Diverged`: the results of the previous iterations are kept.
+
+If results already exist, **nsfds3** asks whether they must be replaced or continued. If the answer is no,
+:py:class:`nsfds3.utils.misc.Cancelled` is raised, and they are not modified. With `ask=None`, no question is asked: the options `overwrite` and
+`resume` of the configuration file give the answer, and an error is raised if they do not::
+
+   from nsfds3.solver import CfgSetup, FDTD, Diverged
+   from nsfds3.cpgrid import build_mesh
+
+   cfg = CfgSetup('path_to_configfile.conf')
+
+   try:
+       FDTD(cfg, build_mesh(cfg), ask=None).run()
+   except Diverged as error:
+       print(error)
+
+
 Custom initial conditions
 =========================
 

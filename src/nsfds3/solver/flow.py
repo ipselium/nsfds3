@@ -28,8 +28,7 @@ import numpy as np
 from nsfds3.cpgrid import utils as cputils
 from nsfds3.solver.immersed import flow_around
 from nsfds3.utils import misc
-
-SIDES = ('left', 'right', 'front', 'back', 'bottom', 'top')
+from nsfds3.solver.options import SIDES
 
 
 class Flow:

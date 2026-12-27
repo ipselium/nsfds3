@@ -49,10 +49,10 @@ from nsfds3.cpgrid.utils import GridError, grid_from_size
 from nsfds3.graphics import MPLViewer
 from nsfds3.materials import Air
 from nsfds3.graphics.graphics import PlyViewer
-from nsfds3.solver import CfgSetup, CustomInitialConditions, FDTD
+from nsfds3.solver import CfgSetup, CustomInitialConditions, Diverged, FDTD
 from nsfds3.solver.atmosphere import interpolate
 from nsfds3.solver.averages import Averages, weights
-from nsfds3.solver.flow import SIDES
+from nsfds3.solver.options import OPTIONS, SIDES
 from nsfds3.solver.impedance import Material
 from nsfds3.solver.relaxation import attenuation, relaxation_frequencies
 from nsfds3.solver.sources import Source
@@ -2389,6 +2389,46 @@ class LostOrBlocked(unittest.TestCase):
         plt.close('all')
 
 
+class OptionsAndQuestions(unittest.TestCase):
+
+    TEXT = '[geometry]\nshape=(48, 40)\nsteps=(1., 1.)\nbc=WWWW\n[sources]\non=False\n[solver]\nnt=10\nns=10\n'
+
+    def test_options_can_be_written_and_read(self):
+        cfg = make_cfg(self.TEXT)
+        path = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name)) / 'written.conf'
+        cfg.write(path)
+        new = CfgSetup(path)
+        read = new._cfg
+        for section, options in OPTIONS.items():
+            deduced = {name for name in options if not read.has_option(section, name)}
+            self.assertLessEqual(deduced, {'size', 'frequency', 'points per wavelength', 'positions', 'duration'}, section)
+        new.write(path.with_name('again.conf'))
+        self.assertEqual(path.read_text(), path.with_name('again.conf').read_text())
+
+    def test_old_version(self):
+        with self.assertRaisesRegex(ValueError, 'version'):
+            make_cfg('version=0.0.1\n' + self.TEXT)
+
+    def test_questions(self):
+        """Questions are asked by a function that can be replaced, or never asked. Existing results are kept."""
+        cfg = make_cfg(self.TEXT)
+        FDTD(cfg, build_mesh(cfg), quiet=True).run()
+        content = cfg.files.data_path.read_bytes()
+        asked = []
+
+        def refuse(kind, question, **kwargs):
+            asked.append(question)
+            return False
+        with mock.patch('builtins.input', side_effect=AssertionError):
+            cfg = CfgSetup(cfg.cfgfile)
+            with self.assertRaises(misc.Cancelled):
+                FDTD(cfg, build_mesh(cfg), quiet=True, ask=refuse)
+            self.assertEqual(len(asked), 1)
+            with self.assertRaisesRegex(RuntimeError, 'overwrite = True'):
+                FDTD(cfg, build_mesh(cfg), quiet=True, ask=None)
+        self.assertEqual(cfg.files.data_path.read_bytes(), content)
+
+
 class MinorErrors(unittest.TestCase):
 
     def test_view_of_a_curvilinear_grid(self):
@@ -2651,9 +2691,8 @@ class NanAndResidual(unittest.TestCase):
                            '[solver]\nnt=100\nns=25\n[files]\noverwrite=True\n[sources]\non=False\n')
             fdtd = FDTD(cfg, build_mesh(cfg), quiet=True)
             fdtd.csolver.re[(12, ) * n] = np.nan
-            with self.assertRaises(SystemExit) as error:
+            with self.assertRaisesRegex(Diverged, 'NaN encountered'):
                 fdtd.run()
-            self.assertEqual(error.exception.code, 1)
             self.assertEqual(cfg.sol.it, 10)
 
     def test_nan_are_not_saved(self):
@@ -2669,7 +2708,7 @@ class NanAndResidual(unittest.TestCase):
                 if cfg.sol.it == 42:
                     fdtd.csolver.re[12, 12] = np.nan
             fdtd._p_update_probes = diverge
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(Diverged):
                 fdtd.run()
             self.assertEqual(cfg.sol.it, 50)
             with h5py.File(cfg.files.data_path, 'r') as file:

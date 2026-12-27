@@ -40,7 +40,7 @@ from rich.prompt import IntPrompt, Prompt
 from nsfds3.graphics.utils import cmap_jet, MidPointNorm
 from nsfds3.utils.data import Hdf5Wrapper
 from nsfds3.utils.files import UNREADABLE, get_objects
-from nsfds3.utils.misc import Confirm, ask
+from nsfds3.utils.misc import Confirm, ask as _ask, unanswered
 from libfds.cmaths import super_gaussian2d, super_gaussian3d
 
 
@@ -53,6 +53,9 @@ class CustomInitialConditions:
         Configuration of the simulation
     msh: CartesianGrid, CurvilinearGrid
         Grid used for the simulation
+    ask: callable, optional
+        Function that asks whether the previous simulation must be resumed. See :py:func:`nsfds3.utils.misc.ask`.
+        None to never ask: an error is raised if the configuration does not give the answer.
 
     Notes
     -----
@@ -77,10 +80,11 @@ class CustomInitialConditions:
 
     varnames = ('p', 'vx', 'vy', 'vz')
 
-    def __init__(self, cfg, msh):
+    def __init__(self, cfg, msh, ask=_ask):
 
         self.cfg = cfg
         self.msh = msh
+        self._ask = ask or unanswered
 
         self.p = None
         self.vx = None
@@ -148,13 +152,13 @@ class CustomInitialConditions:
         if cfg.sol.itmax < self.cfg.sol.nt:
             if not self.cfg.sol.resume:
                 # Without keyboard, `overwrite = True` is enough to start from scratch
-                resume = ask(Confirm, '[bold bright_magenta][blink]Continue last simulation[/] (if not simulation will start from scratch) ? ',
+                resume = self._ask(Confirm, '[bold bright_magenta][blink]Continue last simulation[/] (if not simulation will start from scratch) ? ',
                              otherwise=False if self.cfg.files.overwrite else None, needs='`resume = True`, or `overwrite = True` to start from scratch,')
             else:
                 resume = True
         elif self.cfg.sol.resume:
             self.cfg.sol.nt = int(max(cfg.sol.itmax, self.cfg.sol.nt))
-            nt = ask(IntPrompt, '[bold bright_magenta][blink]Number of additional iterations? ', otherwise=0, default=0)
+            nt = self._ask(IntPrompt, '[bold bright_magenta][blink]Number of additional iterations? ', otherwise=0, default=0)
             self.cfg.sol.nt += nt
             if nt and not self.cfg.quiet:
                 print(f'[bold bright_magenta]The configuration file is not modified. Set `nt = {self.cfg.sol.nt}` in this file to see all the results.')

@@ -55,6 +55,18 @@ class Confirm(prompt.Confirm):
         return True if value in ["y", "yes"] else False
 
 
+class Cancelled(Exception):
+    """The user does not want to replace or to continue existing results."""
+
+
+def unanswered(kind, question, otherwise=None, needs=None, **kwargs):
+    """Answer to a question that nobody can answer. Same arguments as :py:func:`ask`."""
+    if otherwise is None:
+        text = _re.sub(r'\[/?[a-z_ ]*\]', '', question)
+        raise RuntimeError(f'No keyboard to answer the question "{text.strip()}"' + (f'. Use {needs} in the configuration file' if needs else ''))
+    return otherwise
+
+
 def ask(kind, question, otherwise=None, needs=None, **kwargs):
     """Ask a question. If nobody can answer (no keyboard), return `otherwise`, or raise RuntimeError if there is none.
 
@@ -74,11 +86,10 @@ def ask(kind, question, otherwise=None, needs=None, **kwargs):
     try:
         return kind.ask(question, **kwargs)
     except EOFError:
-        if otherwise is None:
-            text = _re.sub(r'\[/?[a-z_ ]*\]', '', question)
-            raise RuntimeError(f'No keyboard to answer the question "{text.strip()}"' + (f'. Use {needs} in the configuration file' if needs else '')) from None
-        print()
-        return otherwise
+        pass
+    answer = unanswered(kind, question, otherwise, needs)
+    print()
+    return answer
 
 
 def getsizeof(obj, seen=None, unit=None):

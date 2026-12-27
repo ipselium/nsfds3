@@ -50,7 +50,7 @@ The `solver` package contains the following main objects:
 
 from nsfds3.solver.sources import SourceSet, CustomInitialConditions
 from nsfds3.solver.config import CfgSetup
-from nsfds3.solver.fdtd import FDTD
+from nsfds3.solver.fdtd import FDTD, Diverged
 
 
-__all__ = ['SourceSet', 'CustomInitialConditions', 'CfgSetup', 'FDTD']
+__all__ = ['SourceSet', 'CustomInitialConditions', 'CfgSetup', 'FDTD', 'Diverged']
