@@ -172,6 +172,23 @@ OPTIONS = {
 OBSOLETE = {('sources', 'type'), ('solver', 'mp')}
 
 
+# Options that change the results, and that can be modified when a simulation is resumed
+RESUMABLE = {
+    'thermophysic': ('relaxation', 'humidity'),
+    'sources': ('on', 'origin', 'S0', 'Bx', 'By', 'Bz', 'kx', 'ky', 'kz', 'k', 'R', 'evolution'),
+    'impedance': (*SIDES, 'obstacles'),
+    'averages': ('frequency', 'periods', 'start'),
+    'solver': ('viscous fluxes', 'isothermal walls', 'wall losses', 'shock capture', 'les', 'selective filter', 'selective filter n-strength',
+               'selective filter 0-strength', 'selective filter low-dissipation')}
+
+# Options with which a simulation can not be resumed if they are modified. Results do not depend on the other ones
+FIXED = {
+    'geometry': tuple(name for name in OPTIONS['geometry'] if name not in ('free', 'force')),
+    'thermophysic': ('medium', 'norm', 'rho0', 'T0', 'gamma'),
+    'solver': ('ns', 'cfl'),
+    **{section: tuple(OPTIONS[section]) for section in ('flow', 'jet', 'atmosphere', 'probes')}}
+
+
 def read_section(cfg, name):
     """Values of a section of a `ConfigParser`."""
     return Section(cfg[name], OPTIONS[name])

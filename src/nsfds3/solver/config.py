@@ -46,6 +46,7 @@ import difflib
 import warnings
 import pathlib
 import numpy
+from operator import attrgetter
 from rich import print
 from configparser import ConfigParser
 from packaging.version import parse as _parse_version
@@ -57,7 +58,7 @@ from nsfds3.solver.jet import Jet
 from nsfds3.solver.atmosphere import Atmosphere
 from nsfds3.solver.immersed import Immersed
 from nsfds3.solver.impedance import Impedance
-from nsfds3.solver.options import OBSOLETE, OPTIONS, SIDES, read_section, written
+from nsfds3.solver.options import FIXED, OBSOLETE, OPTIONS, RESUMABLE, SIDES, read_section, written
 from nsfds3.materials import Air, Water
 from nsfds3.cpgrid import Obstacle, utils as cputils
 from matplotlib.ticker import EngFormatter
@@ -921,21 +922,88 @@ class CfgSetup:
             return path, cfgfile
         return None, None
 
+    def _deduced(self):
+        """Values of options that are not directly an attribute of the configuration."""
+        impedance, flow = getattr(self, 'impedance', None), getattr(self, 'flow', None)     # Not in the results of nsfds3 1.2.1 and before
+        return {('thermophysic', 'T0'): self.tp.T0 - self.tp.Tref,
+                ('geometry', 'obstacles'): getattr(self.geo, '_boxes', None) or None,
+                ('flow', 'walls'): flow and flow.walls or None,
+                ('sources', 'evolution'): tuple(getattr(e, 'description', e.__name__) if callable(e) else e for e in self.src.evolution),
+                **{('impedance', side): impedance.sides.get(side) if impedance else None for side in SIDES},
+                ('impedance', 'obstacles'): impedance.obstacles if impedance and any(impedance.obstacles) else None}
+
+    def _value(self, section, name):
+        """Value of an option, None if it is replaced by other ones (`size`, `positions`...)."""
+        deduced, option = self._deduced(), OPTIONS[section][name]
+        if (section, name) in deduced or not option.attribute:
+            return deduced.get((section, name))
+        try:
+            return attrgetter(option.attribute)(self)
+        except AttributeError:          # Results of an older version
+            return option.default
+
+    def _compare(self, other, section, names):
+        """(section, name, value of other, value of self) of the options that are different."""
+        values = [(section, name, other._value(section, name), self._value(section, name)) for name in names]
+        return [value for value in values if value[2] != value[3]]
+
+    def incompatibilities(self, other):
+        """Differences with which the simulation `other` can not be resumed. The location of the results is not one of them.
+
+        Parameters
+        ----------
+        other: CfgSetup
+            Configuration of the previous run
+
+        Returns
+        -------
+        list
+            (section, name, previous value, new value) of each option that has changed. Values are None if only the python file has changed.
+        """
+        same = {'geometry': self.geo == other.geo, 'thermophysic': self.tp == other.tp, 'solver': self.sol == other.sol,
+                'probes': self.prb == other.prb, **{name: self._same(other, name) for name in ('flow', 'jet', 'atmosphere')}}
+        found = []
+        for section in (section for section in same if not same[section]):
+            found += self._compare(other, section, FIXED[section]) or [(section, 'python file', None, None)]
+        if not found and self.dt != other.dt:
+            found = [('solver', 'time step', other.dt, self.dt)]
+        return found
+
+    def changes(self, other):
+        """Options that change the results, among those that can be modified when the simulation `other` is resumed.
+
+        Parameters
+        ----------
+        other: CfgSetup
+            Configuration of the previous run. See :py:meth:`incompatibilities` for the other options.
+
+        Returns
+        -------
+        list
+            (section, name, previous value, new value) of each option that has changed. Options without effect are ignored, as `humidity`
+            without `relaxation`. Functions are only compared by their names.
+        """
+        unused = {name for name, needed in (('humidity', 'relaxation'), ('selective filter n-strength', 'selective filter'),
+                                            ('selective filter 0-strength', 'selective filter'))
+                  if not any(cfg._value('solver' if 'filter' in name else 'thermophysic', needed) for cfg in (self, other))}
+        sections = dict(RESUMABLE)
+        if (str(self.src), self.src.evolutions) == (str(other.src), other.src.evolutions):
+            del sections['sources']     # Same sources, even if they are not written in the same way
+        if not self.avg and not getattr(other, 'avg', None):
+            del sections['averages']
+
+        return [change for section, names in sections.items() for change in self._compare(other, section, names) if change[1] not in unused]
+
     def write(self, fname):
         """Write a configuration file with current configuration."""
 
         cfg = ConfigParser(allow_no_value=True, converters={'lit': self.parse_literal})
 
-        evolution = tuple(getattr(e, 'description', e.__name__) if callable(e) else e for e in self.src.evolution)
         special = {
+            **self._deduced(),
             # Relative to the written file (read back as path / directory): the configuration keeps working if the project moves.
             ('files', 'directory'): os.path.relpath(self.files.directory, pathlib.Path(fname).absolute().parent),
-            ('thermophysic', 'T0'): self.tp.T0 - self.tp.Tref,
-            ('geometry', 'obstacles'): self._format_boxes(self.geo.boxes),
-            ('sources', 'evolution'): evolution,
-            ('flow', 'walls'): self.flow.walls or None,
-            **{('impedance', side): self.impedance.sides.get(side) for side in SIDES},
-            ('impedance', 'obstacles'): self.impedance.obstacles if any(self.impedance.obstacles) else None}
+            ('geometry', 'obstacles'): self._format_boxes(self.geo.boxes)}
 
         for section, options in OPTIONS.items():
             cfg.add_section(section)
@@ -1339,25 +1407,16 @@ class CfgSetup:
                 return value.strip()
             raise
 
-    def _same_flow(self, other):
-        """Report whether flows are the same. Results of nsfds3 1.2.1 and before have no flow."""
-        flow = getattr(other, 'flow', None)
-        jet = getattr(other, 'jet', None)
-        atmosphere = getattr(other, 'atmosphere', None)
-        return ((not self.flow if flow is None else self.flow == flow) and (not self.jet if jet is None else self.jet == jet) and
-                (not self.atmosphere if atmosphere is None else self.atmosphere == atmosphere))
+    def _same(self, other, name):
+        """Report whether flows, jets or atmospheres are the same. Results of nsfds3 1.2.1 and before have none of them."""
+        value, previous = getattr(self, name), getattr(other, name, None)
+        return not value if previous is None else value == previous
 
     def __eq__(self, other):
         if not isinstance(other, CfgSetup):
             raise ValueError(f'unsupported operand type(s) for +: {type(self).__name__} and {type(other).__name__}')
 
-        return self.prb == other.prb and \
-               self.tp == other.tp and \
-               self.geo == other.geo and \
-               self.sol == other.sol and \
-               self._same_flow(other) and \
-               self.files.data_path == other.files.data_path and \
-               self.dt == other.dt
+        return self.files.data_path == other.files.data_path and not self.incompatibilities(other)
 
     def __str__(self):
 

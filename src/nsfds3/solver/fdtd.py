@@ -195,7 +195,7 @@ class FDTD:
 
     def _evolutions(self):
         """Description of the time evolutions of the sources."""
-        return str([getattr(s._f, 'description', getattr(s._f, '__name__', s._f)) for s in self.cfg.src.tes])
+        return str(self.cfg.src.evolutions)
 
     def _keep_levels(self):
         """Sources of a simulation that is resumed keep their levels: they can depend on the duration of the first run."""

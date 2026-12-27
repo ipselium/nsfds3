@@ -2,6 +2,15 @@
 What's new?
 ===========
 
+Next version
+============
+
+- A warning gives the options that have changed (sources, viscosity, filters, impedance...) when a simulation is resumed. They were accepted without
+  any message.
+- `resume = True` is refused if other options have changed (grid, fluid, `cfl`, `ns`, probes, flow...), and the error gives these options.
+  Before that, a new simulation started without any message, and replaced the previous results with `overwrite = True`.
+- Results whose directory has moved can be resumed.
+
 Version 1.3.1
 =============
 

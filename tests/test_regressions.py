@@ -2056,6 +2056,114 @@ class Resume(unittest.TestCase):
     def test_resume_with_wall_source(self):
         self.check(True, 20, 20, options='name=single_source\n')
 
+    def test_changes(self):
+        """Options that change the results are found, and only them."""
+        base = '[geometry]\nshape=(48, 40)\nsteps=(1., 1.)\nbc=WWWW\n'
+        off = 'viscous fluxes=False\n'
+        for old, new, expected in (
+                ('', 'viscous fluxes=False', [('solver', 'viscous fluxes', True, False)]),
+                ('', 'shock capture=False\nselective filter 0-strength=0.02', [('solver', 'shock capture', True, False),
+                                                                               ('solver', 'selective filter 0-strength', 0.01, 0.02)]),
+                ('selective filter=False', 'selective filter=False\nselective filter n-strength=0.2', []),
+                ('', 'nt=200\nresume=True\ntimings=True\nsave fields=False\nvorticity=False\nnan_check=False', []),
+                ('', '[thermophysic]\nhumidity=10', []),
+                ('[thermophysic]\nrelaxation=True', '[thermophysic]\nrelaxation=True\nhumidity=10', [('thermophysic', 'humidity', 50., 10.)]),
+                ('', '[averages]\nperiods=2', []),
+                ('', '[averages]\nfrequency=11.', [('averages', 'frequency', 0., 11.)]),
+                ('[sources]\nS0=1', '[sources]\nS0=(1., )', []),
+                ('[sources]\nS0=1', '[sources]\nS0=(2., )', [('sources', 'S0', (1, ), (2., ))]),
+                ('[sources]\nevolution=5', '[sources]\nevolution=(6., )', [('sources', 'evolution', (5., ), (6., ))]),
+                ('[sources]\non=False', '[sources]\non=False\nS0=3', []),
+                (off, off + '[impedance]\nleft={"resistance": 1000.}', [('impedance', 'left', None, {'resistance': 1000.})])):
+            with self.subTest(new=new):
+                old, new = make_cfg(f'{base}[solver]\nnt=100\n{old}\n'), make_cfg(f'{base}[solver]\nnt=100\n{new}\n'.replace('nt=100\nnt', 'nt'))
+                self.assertEqual([(*c[:3], getattr(c[3], 'values', c[3])) for c in new.changes(old)], expected)
+        # Results of nsfds3 1.2.1
+        old, new = (make_cfg(f'{base}[solver]\nnt=100\n{text}') for text in ('', 'viscous fluxes=False\nwall losses=True\n'))
+        for cfg, names in ((old, ('impedance', 'avg', 'relaxation', 'humidity')), (old.sol, ('losses', 'les', 'flt_ld'))):
+            for name in names:
+                delattr(cfg, name)
+        self.assertEqual([c[1] for c in new.changes(old)], ['viscous fluxes', 'wall losses'])
+
+    def test_warning_if_options_change(self):
+        def run(directory, nt, solver=''):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                it, _ = self.simulate(directory, nt, True, solver=solver)
+            return it, ' '.join(out.getvalue().split())
+
+        directory = tempfile.mkdtemp(dir=_HOME.name)
+        self.assertNotIn('Warning', run(directory, 20)[1])
+        self.assertEqual(run(directory, 30), (20, ''))
+        it, out = run(directory, 40, 'shock capture=False\n')
+        self.assertEqual(it, 30)
+        self.assertIn('Warning : options have changed since the previous run (iteration 30). solver, shock capture: True -> False', out)
+        # The options of the last part are the reference of the next one
+        self.assertEqual(run(directory, 50, 'shock capture=False\n'), (40, ''))
+
+    def test_refused_if_incompatible(self):
+        """With `resume = True`, previous results are not replaced if they can not be continued, even with `overwrite = True`."""
+        text = ('[general]\nquiet=True\n[files]\noverwrite=True\n[geometry]\nshape=(64, 48)\nsteps=(1., 1.)\nbc=WWWW\n'
+                '[solver]\nns=10\nnt=20\nresume=True\n')
+        directory = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name))
+        conf = directory / 'test.conf'
+
+        def run(options=(), resume=True):
+            cfg = ConfigParser()
+            cfg.read_string(text)
+            for section, name, value in options:
+                if not cfg.has_section(section):
+                    cfg.add_section(section)
+                cfg.set(section, name, value)
+            cfg.set('solver', 'resume', str(resume))
+            with open(conf, 'w') as file:
+                cfg.write(file)
+            fdtd = FDTD(cfg := CfgSetup(conf), build_mesh(cfg), quiet=True)
+            start = cfg.sol.it
+            fdtd.run()
+            return start
+
+        run()
+        results = {path: path.read_bytes() for path in (directory / 'data').iterdir()}
+        self.assertEqual(len(results), 3)
+        for section, name, value, expected in (
+                ('solver', 'cfl', '0.4', 'solver, cfl: 0.5 -> 0.4'),
+                ('solver', 'ns', '5', 'solver, ns: 10 -> 5'),
+                ('geometry', 'shape', '(64, 50)', r'geometry, shape: \(64, 48\) -> \(64, 50\)'),
+                ('geometry', 'bc', 'WWWA', 'geometry, bc: WWWW -> WWWA'),
+                ('geometry', 'obstacles', '[((20, 20), (8, 8))]', 'geometry, obstacles: None -> '),
+                ('geometry', 'immersed', '[{"circle": 5.2, "center": (30., 20.)}]', 'geometry, immersed: default -> '),
+                ('thermophysic', 'T0', '30', 'thermophysic, T0: 20 -> 30'),
+                ('thermophysic', 'medium', 'water', 'thermophysic, medium: air -> water'),
+                ('probes', 'locations', '((5, 5), )', r'probes, locations: default -> \(\(5, 5\),\)'),
+                ('flow', 'acceleration', '(1., 0.)', r'flow, acceleration: None -> \(1.0, 0.0\)')):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(RuntimeError, f'options have changed: .*{expected}'):
+                    run([(section, name, value), ('solver', 'nt', '40')])
+                self.assertEqual({path: path.read_bytes() for path in (directory / 'data').iterdir()}, results)
+
+        # The results are still those of this simulation if their directory has moved
+        shutil.move(directory, moved := pathlib.Path(tempfile.mkdtemp(dir=_HOME.name)) / 'moved')
+        conf = moved / 'test.conf'
+        self.assertEqual(run([('solver', 'nt', '40')]), 20)
+        # A new simulation is started if it is asked for
+        self.assertEqual(run([('solver', 'cfl', '0.4')], resume=False), 0)
+
+    def test_question_if_options_change(self):
+        """Without `resume = True`, changes are given with the question. Nothing is displayed if the simulation starts from scratch."""
+        directory = tempfile.mkdtemp(dir=_HOME.name)
+        self.simulate(directory, 20, True)
+        text = ('[geometry]\nshape=(96, 96)\nsteps=(1., 1.)\nbc=WWWW\n[solver]\nnt=40\nns=10\n[files]\noverwrite=True\n[sources]\n'
+                'S0=(100., )\nBx=(4., )\nBy=(4., )\nevolution=("explosion", 5.)\n[probes]\nlocations=((40, 40), )\n')
+        cfg = make_cfg(text, directory)
+        questions = []
+        ics = CustomInitialConditions(cfg, build_mesh(cfg), ask=lambda kind, question, **kwargs: questions.append(question) or True)
+        self.assertTrue(ics.has_old_fields)
+        self.assertIn("sources, evolution: default -> (('explosion', 5.0),)", questions[0])
+        cfg = make_cfg(text, directory)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(CustomInitialConditions(cfg, build_mesh(cfg), ask=None).has_old_fields)
+        self.assertEqual(out.getvalue(), '')
+
 
 class SeveralSolvers(unittest.TestCase):
     """Solvers living in the same process must not interact."""
@@ -2213,6 +2321,9 @@ class GridBackup(unittest.TestCase):
         new = build_mesh(cfg)
         self.assertAlmostEqual(self.displacement(new), 3 * self.displacement(msh))
         # Fields computed on another grid cannot be resumed
+        with self.assertRaisesRegex(RuntimeError, 'options have changed: geometry, python file'):
+            CustomInitialConditions(cfg, new)
+        cfg.sol.resume = False
         self.assertFalse(CustomInitialConditions(cfg, new).has_old_fields)
 
     def test_wrong_periodic_metrics(self):
@@ -3316,9 +3427,9 @@ class ImmersedObstacles(unittest.TestCase):
 
     CIRCLE = "immersed=[{'circle': 0.1653, 'center': (0.0023, 0.0041)}]\n"
 
-    def fdtd(self, immersed=CIRCLE, shape=(100, 90), bc='WWWW', geometry='', solver='', sources='on=False\n', nt=200, directory=None, extra='', run=True, resume=False):
+    def fdtd(self, immersed=CIRCLE, shape=(100, 90), bc='WWWW', geometry='', solver='', sources='on=False\n', nt=200, ns=None, directory=None, extra='', run=True, resume=False):
         cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps=(0.01, 0.01)\norigin={tuple(s // 2 for s in shape)}\nbc={bc}\nbz grid points=30\nbz stretch factor=1\n{immersed}{geometry}'
-                       f'[solver]\nnt={nt}\nns={nt}\nviscous fluxes=False\nresume={resume}\n{solver}[sources]\n{sources}{extra}', directory)
+                       f'[solver]\nnt={nt}\nns={ns or nt}\nviscous fluxes=False\nresume={resume}\n{solver}[sources]\n{sources}{extra}', directory)
         fdtd = FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
         if run:
             fdtd.run()
@@ -3419,7 +3530,8 @@ class ImmersedObstacles(unittest.TestCase):
             self.assertEqual(copy.geo, half.cfg.geo)
             self.assertEqual(copy.geo.immersed.values, ({'circle': 0.1653, 'center': (0.0023, 0.0041)}, ))
             self.assertTrue(half.msh.outlines)
-            second = self.fdtd(sources=source, nt=60, directory=directory, resume=True)
+            second = self.fdtd(sources=source, nt=60, ns=30, directory=directory, resume=True)
+        self.assertTrue(second.ics.has_old_fields)
         np.testing.assert_allclose(second.csolver.p, whole.csolver.p, rtol=1e-12)
 
     def test_views(self):
@@ -3460,9 +3572,9 @@ class ViscousImmersedObstacles(unittest.TestCase):
 
     CIRCLE = "{'circle': 12.3e-6, 'center': (0.23e-6, 0.41e-6)}"
 
-    def fdtd(self, immersed=CIRCLE, shape=(90, 91), bc='WWWW', geometry='', solver='', extra='', nt=100, directory=None, resume=False, run=False):
+    def fdtd(self, immersed=CIRCLE, shape=(90, 91), bc='WWWW', geometry='', solver='', extra='', nt=100, ns=None, directory=None, resume=False, run=False):
         cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps=(1e-6, 1e-6)\norigin={tuple(s // 2 for s in shape)}\nbc={bc}\nbz grid points=20\nimmersed={immersed}\n{geometry}'
-                       f'[solver]\nnt={nt}\nns={nt}\nshock capture=False\nresume={resume}\n{solver}[sources]\non=False\n{extra}', directory)
+                       f'[solver]\nnt={nt}\nns={ns or nt}\nshock capture=False\nresume={resume}\n{solver}[sources]\non=False\n{extra}', directory)
         fdtd = FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
         if run:
             fdtd.run()
@@ -3604,7 +3716,8 @@ class ViscousImmersedObstacles(unittest.TestCase):
         whole = self.fdtd(body, nt=60, run=True)
         with tempfile.TemporaryDirectory() as directory:
             self.fdtd(body, nt=30, directory=directory, run=True)
-            second = self.fdtd(body, nt=60, directory=directory, resume=True, run=True)
+            second = self.fdtd(body, nt=60, ns=30, directory=directory, resume=True, run=True)
+        self.assertTrue(second.ics.has_old_fields)
         np.testing.assert_allclose(second.csolver.p, whole.csolver.p, rtol=1e-12)
 
     def test_resume(self):
@@ -3612,7 +3725,8 @@ class ViscousImmersedObstacles(unittest.TestCase):
         whole = self.fdtd(shape=(120, 110), extra=flow, bc='AAAA', nt=60, run=True)
         with tempfile.TemporaryDirectory() as directory:
             self.fdtd(shape=(120, 110), extra=flow, bc='AAAA', nt=30, directory=directory, run=True)
-            second = self.fdtd(shape=(120, 110), extra=flow, bc='AAAA', nt=60, directory=directory, resume=True, run=True)
+            second = self.fdtd(shape=(120, 110), extra=flow, bc='AAAA', nt=60, ns=30, directory=directory, resume=True, run=True)
+        self.assertTrue(second.ics.has_old_fields)
         np.testing.assert_allclose(second.csolver.p, whole.csolver.p, rtol=1e-12)
 
     def test_margin(self):
@@ -3632,9 +3746,9 @@ class SolidObstacles(unittest.TestCase):
               "{'circle': 0.05, 'height': 0.12, 'rounding': 0.01, 'angle': 90., 'axis': (0., 1., 0.)}",
               "{'polygon': ((-0.08, -0.08), (0.08, -0.08), (0.08, 0.), (0., 0.), (0., 0.08), (-0.08, 0.08)), 'height': 0.1}")
 
-    def fdtd(self, immersed=SPHERE, shape=(50, 48, 46), bc='WWWWWW', step=0.01, geometry='', solver='', viscous=False, extra='', nt=100, directory=None, resume=False, run=False):
+    def fdtd(self, immersed=SPHERE, shape=(50, 48, 46), bc='WWWWWW', step=0.01, geometry='', solver='', viscous=False, extra='', nt=100, ns=None, directory=None, resume=False, run=False):
         cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps=({step}, {step}, {step})\norigin={tuple(s // 2 for s in shape)}\nbc={bc}\nimmersed={immersed}\n{geometry}'
-                       f'[solver]\nnt={nt}\nns={nt}\nviscous fluxes={viscous}\nresume={resume}\n{solver}[sources]\n{"" if "origin" in extra else "on=False"}\n{extra}', directory)
+                       f'[solver]\nnt={nt}\nns={ns or nt}\nviscous fluxes={viscous}\nresume={resume}\n{solver}[sources]\n{"" if "origin" in extra else "on=False"}\n{extra}', directory)
         fdtd = FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
         if run:
             fdtd.run()
@@ -3795,7 +3909,8 @@ class SolidObstacles(unittest.TestCase):
             path = pathlib.Path(directory) / 'copy.conf'
             half.cfg.write(path)
             self.assertEqual(CfgSetup(path).geo, half.cfg.geo)
-            second = self.fdtd(extra=source, nt=20, directory=directory, resume=True, run=True)
+            second = self.fdtd(extra=source, nt=20, ns=10, directory=directory, resume=True, run=True)
+        self.assertTrue(second.ics.has_old_fields)
         np.testing.assert_allclose(second.csolver.p, whole.csolver.p, rtol=1e-12)
         self.assertGreater(abs(np.asarray(whole.csolver.p) - whole.cfg.tp.p0).max(), 1)
 
@@ -3844,9 +3959,9 @@ class MovingObstacles(unittest.TestCase):
     SHAKE = "{'amplitude': (0.004, 0.002), 'swing': 2., 'frequency': 300.}"
     ROUNDED = "'polygon': ((-0.14, -0.1), (0.14, -0.1), (0.14, 0.1), (-0.14, 0.1)), 'rounding': 0.05, 'center': (0.0023, 0.0041), 'angle': 20."
 
-    def fdtd(self, immersed, shape=(100, 90), geometry='', solver='', sources='on=False\n', nt=200, directory=None, extra='', run=True, resume=False):
+    def fdtd(self, immersed, shape=(100, 90), geometry='', solver='', sources='on=False\n', nt=200, ns=None, directory=None, extra='', run=True, resume=False):
         cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps=(0.01, 0.01)\norigin={tuple(s // 2 for s in shape)}\nbc=WWWW\nimmersed={immersed}\n{geometry}'
-                       f'[solver]\nnt={nt}\nns={nt}\nviscous fluxes=False\nresume={resume}\n{solver}[sources]\n{sources}{extra}', directory)
+                       f'[solver]\nnt={nt}\nns={ns or nt}\nviscous fluxes=False\nresume={resume}\n{solver}[sources]\n{sources}{extra}', directory)
         fdtd = FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
         if run:
             fdtd.run()
@@ -3945,7 +4060,8 @@ class MovingObstacles(unittest.TestCase):
             path = pathlib.Path(directory) / 'copy.conf'
             half.cfg.write(path)
             self.assertEqual(CfgSetup(path).geo, half.cfg.geo)
-            second = self.fdtd(shape, sources=self.PULSE, nt=120, directory=directory, resume=True)
+            second = self.fdtd(shape, sources=self.PULSE, nt=120, ns=60, directory=directory, resume=True)
+        self.assertTrue(second.ics.has_old_fields)
         np.testing.assert_allclose(np.asarray(second.csolver.p) - 101325, np.asarray(whole.csolver.p) - 101325, atol=1e-8)
 
     def test_source_in_the_zone(self):
@@ -3989,9 +4105,9 @@ class MovingSolids(unittest.TestCase):
     SHAKE = "{'amplitude': (0.01, 0.005, -0.004), 'swing': 6., 'axis': (1., 2., 0.), 'frequency': 300.}"
     ROUNDED = f"'box': (0.12, 0.08, 0.1), 'rounding': 0.03, {CENTER}, 'angle': 20."
 
-    def fdtd(self, immersed, shape=(52, 50, 48), geometry='', solver='', sources='on=False\n', nt=100, directory=None, extra='', step=0.01, viscous=False, run=True, resume=False):
+    def fdtd(self, immersed, shape=(52, 50, 48), geometry='', solver='', sources='on=False\n', nt=100, ns=None, directory=None, extra='', step=0.01, viscous=False, run=True, resume=False):
         cfg = make_cfg(f'[geometry]\nshape={shape}\nsteps=({step}, {step}, {step})\norigin={tuple(s // 2 for s in shape)}\nbc=WWWWWW\nimmersed={immersed}\n{geometry}'
-                       f'[solver]\nnt={nt}\nns={nt}\nviscous fluxes={viscous}\nresume={resume}\n{solver}[sources]\n{sources}{extra}', directory)
+                       f'[solver]\nnt={nt}\nns={ns or nt}\nviscous fluxes={viscous}\nresume={resume}\n{solver}[sources]\n{sources}{extra}', directory)
         fdtd = FDTD(cfg, build_mesh(cfg), quiet=True, overwrite=True)
         if run:
             fdtd.run()
@@ -4126,7 +4242,8 @@ class MovingSolids(unittest.TestCase):
             path = pathlib.Path(directory) / 'copy.conf'
             half.cfg.write(path)
             self.assertEqual(CfgSetup(path).geo, half.cfg.geo)
-            second = self.fdtd(shape, sources=self.PULSE, nt=60, directory=directory, resume=True)
+            second = self.fdtd(shape, sources=self.PULSE, nt=60, ns=30, directory=directory, resume=True)
+        self.assertTrue(second.ics.has_old_fields)
         np.testing.assert_allclose(np.asarray(second.csolver.p) - 101325, np.asarray(whole.csolver.p) - 101325, atol=1e-8)
 
     def test_views_and_probes(self):

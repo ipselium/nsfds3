@@ -68,6 +68,15 @@ Results are those of a simulation that has not been interrupted, except rounding
 levels of the first run, even if `nt` is increased. If it is killed (`kill -9`, power cut), the results already saved remain
 readable, but it can only be resumed with `save fields = True`.
 
+Some options can be modified before a simulation is resumed: sources, impedance, averages, molecular relaxation, viscous fluxes, wall losses,
+filters and shock capture. The first iterations keep the previous values, and the next ones use the new values: a warning, displayed even in quiet mode,
+gives the options that have changed. Functions of `evolution` are only compared by their names: nothing is displayed if their content changes.
+
+With other changes (grid, fluid, `cfl`, `ns`, probes, flow, jet or atmosphere), the simulation can not be continued. `resume = True` then stops with an error
+that gives these options, and the previous results are not modified. Restore the options to continue the simulation, or set `resume = False` to start a new one:
+it replaces the previous results, unless another `name` or `directory` is given in the section *[files]*.
+The directory of the results can be moved or renamed: the simulation can still be resumed.
+
 The make subcommand
 ===================
 

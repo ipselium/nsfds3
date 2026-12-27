@@ -136,23 +136,50 @@ class CustomInitialConditions:
                 if not self.cfg.quiet:
                     print(f'[bold bright_magenta]{escape(message)}.')
                 return False
-            if cfg == self.cfg and cfg.sol.itmax != 0:
+            if cfg.sol.itmax != 0:
+                changes = self.cfg.incompatibilities(cfg)
                 # A curvilinear transformation can change without changing the configuration
-                if not all(numpy.array_equal(old, new) for old, new in zip(msh.paxis, self.msh.paxis)):
+                if not changes and not all(numpy.array_equal(old, new) for old, new in zip(msh.paxis, self.msh.paxis)):
+                    changes = [('geometry', 'python file', None, None)]
+                if changes:
+                    message = (f'{self.cfg.files.data_path}: the previous run (iteration {cfg.sol.itmax}) can not be resumed, '
+                               f'these options have changed: {self._describe(changes)}')
+                    if self.cfg.sol.resume:
+                        raise RuntimeError(f'{message}. Nothing has been modified. Restore them to continue this run, or use `resume = False` to start '
+                                           'a new simulation, with another `name` in the section [files] to keep these results')
                     if not self.cfg.quiet:
-                        print('[bold bright_magenta]Grid has changed since the previous run, which cannot be resumed.')
+                        print(f'[bold bright_magenta]{escape(message)}.')
                     return False
                 if not self.cfg.quiet and (self.cfg.sol.resume or cfg.sol.itmax < cfg.sol.nt):
                     print(f'[bold bright_magenta]Previous run found for {cfg.cfgfile.stem} until iteration {cfg.sol.itmax}/{cfg.sol.nt}.')
                 return True
         return False
 
+    @staticmethod
+    def _describe(changes, width=80):
+        """Text that describes the options that have changed."""
+        def text(value):
+            value = 'default' if value in ((), ((), )) else f'{value:.10g}' if isinstance(value, float) else ' '.join(str(value).split())
+            return value if len(value) <= width else f'{value[:width]}...'
+
+        return '; '.join(f'{section}, {name}' + (f': {text(old)} -> {text(new)}' if old is not None or new is not None else '')
+                         for section, name, old, new in changes)
+
+    def _changes(self, cfg):
+        """Warning if some options are not those of the previous run. Empty if there are none."""
+        changes = self._describe(self.cfg.changes(cfg))
+        return changes and (f'[bold bright_magenta]Warning : options have changed since the previous run (iteration {cfg.sol.itmax}).\n'
+                            f'{escape(changes)}[/]\n')
+
     def _prompt_for_resume(self):
         cfg, _ = self._get_older_run()
+        changes = self._changes(cfg)
+        if changes and self.cfg.sol.resume:
+            print(changes, end='')      # Even in quiet mode: results are those of two different simulations
         if cfg.sol.itmax < self.cfg.sol.nt:
             if not self.cfg.sol.resume:
                 # Without keyboard, `overwrite = True` is enough to start from scratch
-                resume = self._ask(Confirm, '[bold bright_magenta][blink]Continue last simulation[/] (if not simulation will start from scratch) ? ',
+                resume = self._ask(Confirm, f'{changes}[bold bright_magenta][blink]Continue last simulation[/] (if not simulation will start from scratch) ? ',
                              otherwise=False if self.cfg.files.overwrite else None, needs='`resume = True`, or `overwrite = True` to start from scratch,')
             else:
                 resume = True
@@ -715,6 +742,11 @@ class SourceSet:
     def evolution(self, value):
         self._kwargs['evolution'] = tuple(value) if hasattr(value, '__iter__') else (value, )
         self.update()
+
+    @property
+    def evolutions(self):
+        """Frequencies or names of the time evolutions of the active sources."""
+        return [getattr(s._f, 'description', getattr(s._f, '__name__', s._f)) for s in self.tes]
 
     @property
     def kwargs(self):
