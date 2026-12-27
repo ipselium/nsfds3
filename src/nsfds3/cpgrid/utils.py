@@ -31,14 +31,67 @@ import math
 import re
 import os
 import sys
+import types
 import pathlib
+import importlib
 import numpy as _np
 from .templates import TestCases as _tc
 
 
+_modules = {}
+
+
+def _load_module(file):
+    """Python file given by the user. Two files can have the same name: they are identified by their path, and are executed again
+    if they have changed."""
+    file = file.resolve()
+    stat = file.stat()
+    version, module = _modules.get(file, (None, None))
+    if version != (stat.st_mtime_ns, stat.st_size):
+        module = None
+    if str(file.parent) not in sys.path:
+        sys.path.append(str(file.parent))
+
+    # The saved configurations refer to this module by its name, which can already be that of another library
+    known = sys.modules.get(file.stem)
+    name = file.stem if known is None or hasattr(known, '_nsfds3_file') or getattr(known, '__file__', None) == str(file) else f'nsfds3_{file.stem}'
+    if module is not None:
+        sys.modules[name] = module
+        return module
+
+    module = types.ModuleType(name)
+    module.__file__ = module._nsfds3_file = str(file)
+    previous = sys.modules.get(name)
+    sys.modules[name] = module
+    try:
+        exec(compile(file.read_bytes(), str(file), 'exec'), module.__dict__)
+    except BaseException:
+        del sys.modules[name]
+        if previous is not None:
+            sys.modules[name] = previous
+        raise
+    _modules[file] = (stat.st_mtime_ns, stat.st_size), module
+    return module
+
+
+def func_from_module(module, name):
+    """Function of a saved configuration. See :py:class:`nsfds3.utils.files.Pickler`."""
+    return getattr(importlib.import_module(module), name)
+
+
+def find_func(file, name, option):
+    """Same as `get_func`, but raise ValueError if the function `name`, given by `option`, is not found."""
+    func = get_func(file, name)
+    if not callable(func):
+        path = pathlib.Path(file).with_suffix('.py')
+        where = f'in {path}' if path.is_file() else 'among the examples of nsfds3 (no python file is given by `file`, or it does not exist)'
+        raise ValueError(f'{option}: function {name} not found {where}')
+    return func
+
+
 def get_func(file, name):
     """Get function from python file. If not found, fallback to
-    nsfds3.cpgrid.templates ir None.
+    nsfds3.cpgrid.templates or None.
     """
 
     if not file:
@@ -46,9 +99,7 @@ def get_func(file, name):
 
     file = pathlib.Path(file)
     if os.path.isfile(file.with_suffix('.py')):
-        if str(file.parent) not in sys.path:
-            sys.path.append(str(file.parent))
-        custom = __import__(file.stem)
+        custom = _load_module(file.with_suffix('.py'))
     else:
         custom = _tc
 

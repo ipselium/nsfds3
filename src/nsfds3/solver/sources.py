@@ -30,6 +30,7 @@ The module `sources` provides :
 
 import numpy
 import itertools
+import warnings
 import matplotlib.pyplot as _plt
 from scipy.integrate import trapezoid
 from scipy.signal import find_peaks
@@ -497,7 +498,7 @@ class SourceSet:
     on: bool or (bool, ). Optional
         Whether source is on or not.
         Parameter on is False by default for each source.
-        Can be bool for a single source or tuple of bool for multiple sources.
+        Can be bool for all sources or tuple of bool, one for each source.
     evolution: float/func, or (float/func, ). Optional.
         Time evolution of the source.
         Parameter evolution is None by default for each source.
@@ -530,7 +531,11 @@ class SourceSet:
             raise ValueError("SourceSet: length 3 expected for shape")
 
         self._origin = self._parse_origin(origin=origin)
-        self._kwargs = {key: value if isinstance(value, tuple) else (value, ) for key, value in kwargs.items()}
+        # A single value is that of all the sources
+        self._kwargs = {key: tuple(value) if isinstance(value, (tuple, list)) else (value, ) * len(self._origin) for key, value in kwargs.items()}
+        missing = len(self._origin) - len(self.on)
+        if any(self.on) and missing > 0:
+            warnings.warn(f'sources: {missing} of the {len(self._origin)} sources are off, because `on` only has {len(self.on)} value(s)')
         self.update()
 
     def update(self):

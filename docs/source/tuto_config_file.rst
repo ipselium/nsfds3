@@ -59,13 +59,13 @@ This file can contain the following entries.
    start = 0                         # Iteration from which averages are computed
 
    [sources]
-   on = (True, )                     # Whether or not to setup each source
+   on = True                         # Whether or not to setup the sources. One value for all, or one for each: (True, False)
    origin = ((50, 40), )             # Origins of the sources (tuple of tuples)
    S0 = (1e4, )                      # Amplitudes of the sources
    Bx = (5, )                        # Widths [m] of the sources following x (also By and Bz: 0.1 m if they are not given)
    kx = (2, )                        # Orders of the sources following x (also ky, kz, and k)
    R = (0, )                         # Radius [m] of the sources (annular sources)
-   evolution = ()                    # Time evolution of the sources (initial pulses if not provided)
+   evolution = ()                    # Time evolution of the sources (initial pulses if not provided). None for an initial pulse: (None, 1000)
 
    [flow]
    velocity = None|(10, 0)           # Uniform flow (m/s): initial velocity, and incoming flow
@@ -125,6 +125,8 @@ This file can contain the following entries.
    bz = True|False                    # Show PML in maps
    bc = True|False                    # Show bc profiles
    fps = 24                           # Framerate for movies
+
+Sections and options that do not exist are refused, so that a typing error does not give another simulation.
 
 About *[thermophysic]* section
 ==============================

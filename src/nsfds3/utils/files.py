@@ -30,7 +30,9 @@ Some utils to
 import os
 import pickle
 import pathlib
+import sys
 import time
+import types
 import scipy.io.wavfile as _wf
 import numpy as _np
 from nsfds3.utils.data import Hdf5Wrapper as _Hdf5Wrapper
@@ -45,6 +47,16 @@ def set_extension(path, ext):
     if path.suffix.lower() in _EXTENSIONS:
         return path.with_suffix(ext)
     return path.with_name(path.name + ext)
+
+
+class Pickler(pickle.Pickler):
+    """Save the functions of the python files of the user by their names, even if another file with the same name has been loaded since."""
+
+    def reducer_override(self, obj):
+        if isinstance(obj, types.FunctionType) and hasattr(sys.modules.get(obj.__module__), '_nsfds3_file'):
+            from nsfds3.cpgrid.utils import func_from_module
+            return func_from_module, (obj.__module__, obj.__qualname__)
+        return NotImplemented
 
 
 def get_objects(path, fname):

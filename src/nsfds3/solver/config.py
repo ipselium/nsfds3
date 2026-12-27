@@ -43,6 +43,8 @@ import os
 import ast
 import math
 import sys
+import difflib
+import warnings
 import pathlib
 import numpy
 from rich import print
@@ -565,9 +567,7 @@ class Geometry:
         self._obstacles = None
         if self.name is not None:
             file = '' if self.file is None else self.file
-            self._obstacles = cputils.get_func(self.path / file, self.name)
-            if self._obstacles is not None:
-                self._obstacles = self._obstacles(self._shape, **self.kwargs)
+            self._obstacles = cputils.find_func(self.path / file, self.name, 'geometry, name')(self._shape, **self.kwargs)
 
         self._obstacles = [] if self._obstacles is None else list(self._obstacles)
         self._obstacles += [Obstacle(origin, size, env=self._shape, bc=bc) for origin, size, bc in self._boxes]
@@ -575,7 +575,7 @@ class Geometry:
     def _update_curvilinear_transformation(self):
         if self.curvname is not None:
             file = '' if self.file is None else self.file
-            self.curvfunc = cputils.get_func(self.path / file, self.curvname)
+            self.curvfunc = cputils.find_func(self.path / file, self.curvname, 'geometry, curvname')
         else:
             self.curvfunc = None
 
@@ -779,7 +779,7 @@ class CfgSetup:
         bz stretch factor           -> self.geo.bz_stretch_factor = 2
 
         [sources]
-        on                          -> self.src.on = (True, )
+        on                          -> self.src.on = True
         origin                      -> self.src.origin = (),
         S0                          -> self.src.S0 = ()
         Bx                          -> self.src.Bx = ()
@@ -859,8 +859,27 @@ class CfgSetup:
     """
 
     _NONE = ('', 'no', 'No', 'none', 'None', None, 'False', 'false', False)
-    _SECTIONS = ('general', 'files', 'thermophysic', 'geometry',
-                 'sources', 'flow', 'jet', 'atmosphere', 'impedance', 'probes', 'averages', 'solver', 'graphics')
+    # Options of each section
+    _OPTIONS = {
+        'general': ('version', 'quiet', 'mp'),
+        'files': ('directory', 'name', 'overwrite'),
+        'thermophysic': ('medium', 'norm', 'relaxation', 'humidity', 'rho0', 'T0', 'gamma'),
+        'geometry': ('free', 'force', 'file', 'name', 'kwargs', 'obstacles', 'immersed', 'curvname', 'bc', 'shape', 'origin', 'steps', 'size',
+                     'frequency', 'points per wavelength', 'flat', 'stretch', 'bz grid points', 'bz filter order', 'bz stretch order', 'bz stretch factor'),
+        'sources': ('on', 'origin', 'positions', 'S0', 'Bx', 'By', 'Bz', 'kx', 'ky', 'kz', 'k', 'R', 'evolution'),
+        'flow': ('velocity', 'acceleration', 'acceleration frequency', 'walls', 'walls frequency', 'initial'),
+        'jet': Jet.ATTRS,
+        'atmosphere': tuple(name.replace('_', ' ') for name in Atmosphere.ATTRS),
+        'impedance': (*SIDES, 'obstacles'),
+        'probes': ('variables', 'locations', 'positions'),
+        'averages': ('frequency', 'periods', 'start'),
+        'solver': ('resume', 'timings', 'nt', 'duration', 'ns', 'cfl', 'save fields', 'save pressure', 'viscous fluxes', 'isothermal walls', 'wall losses',
+                   'vorticity', 'shock capture', 'les', 'selective filter', 'selective filter n-strength', 'selective filter 0-strength',
+                   'selective filter low-dissipation', 'nan_check'),
+        'graphics': ('figures', 'probes', 'bz', 'bc', 'fps')}
+    _SECTIONS = tuple(_OPTIONS)
+    # Options of the previous versions, without any effect
+    _OBSOLETE = {('sources', 'type'), ('solver', 'mp')}
 
     def __init__(self, cfgfile=None, last=False, verbose=False):
 
@@ -877,9 +896,6 @@ class CfgSetup:
         self.path_current = pathlib.Path.cwd()
         self.cfgfile_last = pathlib.Path(files.read_file(self.path_last, self.verbose))
 
-        # Initialize configparser
-        self._cfg = ConfigParser(allow_no_value=True, converters={'lit': self.parse_literal})
-
         # load the configuration file and parse all parameters
         self.load(cfgfile, last)
 
@@ -894,6 +910,9 @@ class CfgSetup:
         last: bool, optional
             If cfgfile is not provided or not found, try to load the last configuration used if it exists and if last is True.
         """
+        # Nothing must remain from another file
+        self._cfg = ConfigParser(allow_no_value=True, converters={'lit': self.parse_literal})
+
         if cfgfile is None and not last:
             path, cfgfile = self.path_current, pathlib.Path('tmp.conf')
         elif cfgfile:
@@ -1061,8 +1080,26 @@ class CfgSetup:
             return files.get_objects(self.files.directory, self.files.name)[1]
         raise FileNotFoundError('Unable to load mesh file.')
 
+    def _check_options(self):
+        """Raise ValueError if a section or an option does not exist: it would be ignored."""
+        for section in self._cfg.sections():
+            if section not in self._OPTIONS:
+                raise ValueError(f'[{section}]: unknown section{self._closest(section, self._SECTIONS)}')
+            names = {name.lower(): name for name in self._OPTIONS[section]}
+            for name, value in self._cfg.items(section, raw=True):
+                if name not in names and (section, name) not in self._OBSOLETE and value not in (None, '', 'None'):
+                    raise ValueError(f'[{section}] {name}: unknown option{self._closest(name, names)}')
+
+    @staticmethod
+    def _closest(name, names):
+        """Suggest the name that looks like this one, if any."""
+        found = difflib.get_close_matches(name.lower(), names, n=1)
+        return f'. Did you mean `{found[0]}`?' if found else f'. It must be one of: {", ".join(names)}'
+
     def run(self):
         """Run the parser."""
+
+        self._check_options()
 
         # Create each section that does not exist in the configuration
         for section in self._SECTIONS:
@@ -1236,14 +1273,21 @@ class CfgSetup:
         _cfg = CFG_SRC.getlit('evolution', ())
         file = CFG_GEO.getlit('file', None)
         file = '' if file is None else file
+        # Given alone, it is the evolution of all the sources
+        alone = not isinstance(_cfg, (tuple, list)) or len(_cfg) == 2 and _cfg[0] == 'explosion'
         evolution = tuple()
-        for e in _cfg:
-            if isinstance(e, (int, float)):
+        for e in (_cfg, ) if alone else _cfg:
+            if e is None:       # Initial condition
+                evolution += (None, )
+            elif isinstance(e, (int, float)):
                 evolution += (float(e), )
-            elif isinstance(e, tuple) and len(e) == 2 and e[0] == 'explosion':
+            elif isinstance(e, (tuple, list)) and len(e) == 2 and e[0] == 'explosion':
                 evolution += (sources.Explosion(e[1]), )
             elif isinstance(e, str):
-                evolution += (cputils.get_func(self.path / file, e), )
+                evolution += (cputils.find_func(self.path / file, e, 'sources, evolution'), )
+            else:
+                raise ValueError(f'sources, evolution: a frequency, the name of a function, ("explosion", frequency) or None expected, not {e}')
+        evolution = evolution[0] if alone else evolution
 
         self.src = sources.SourceSet(shape=self.geo._shape,
                                      origin=self._get_points('sources', 'origin') or CFG_SRC.getlit('origin', (tuple(int(n/2) for n in self.geo._shape), )),
@@ -1256,10 +1300,13 @@ class CfgSetup:
                                      kz=CFG_SRC.getlit('kz', ()),
                                      k=CFG_SRC.getlit('k', ()),
                                      Rx=CFG_SRC.getlit('R', ()),
-                                     on=CFG_SRC.getlit('on', (True, )),
+                                     on=CFG_SRC.getlit('on', True),
                                      evolution=evolution,
                                      flat=self.geo.flat,
                                      )
+        for src in self.src:
+            if any(all(i in r for i, r in zip(src.origin, obs.rin)) for obs in self.geo.obstacles):
+                warnings.warn(f'sources: the source at {tuple(src.origin)} is in an obstacle')
 
         CFG_FLOW = self._cfg['flow']
         self.flow = Flow(velocity=CFG_FLOW.getlit('velocity', None),

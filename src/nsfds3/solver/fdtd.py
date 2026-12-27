@@ -47,7 +47,7 @@ from rich.progress import track
 
 from nsfds3.cpgrid import build_mesh
 from nsfds3.graphics import MPLViewer
-from nsfds3.utils import misc
+from nsfds3.utils import files, misc
 from nsfds3.solver import CfgSetup, CustomInitialConditions
 from nsfds3.solver.atmosphere import AtmosphereDriver
 from nsfds3.solver.averages import Recorder
@@ -591,7 +591,7 @@ class FDTD:
             # Previous file is only replaced by a complete one
             try:
                 with open(tmp, 'wb') as pkl:
-                    pickle.dump(obj, pkl, protocol=pickle.HIGHEST_PROTOCOL)
+                    files.Pickler(pkl, protocol=pickle.HIGHEST_PROTOCOL).dump(obj)
                 tmp.replace(path)
             finally:
                 tmp.unlink(missing_ok=True)

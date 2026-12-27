@@ -19,9 +19,17 @@ Changes
   with or without viscosity, fixed (2d and 3d) or moving (2d). Needs libfds > 1.2.1.
 - New option -s (--slices) for show frame and make movie: planes to show in 3d.
 - GridError gives the kind and the location of the problem.
+- Unknown sections and options of the configuration file are now refused, with the closest known name.
+- Functions given by name, curvname and evolution are now refused if they are not found. They were ignored.
+- A single value of an option of the section sources (S0 = 10) is now that of all the sources, and on is True by default for
+  all of them. It was that of the first source only.
 
 Fix
 ~~~
+- With None in evolution, the evolutions were given to the wrong sources.
+- Python files with the same name in different directories were confused if they were loaded by the same process.
+- CfgSetup.load kept the options of the previous file.
+- A warning is displayed if a source is in an obstacle, or off because on is too short.
 - The path given to file in the configuration file can be written without quotes (../file.py).
 
 

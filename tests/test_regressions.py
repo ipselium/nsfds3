@@ -63,6 +63,7 @@ from nsfds3.solver.motion import Motion
 from nsfds3.solver.solids import Solid
 from nsfds3.solver.solids import extrapolation as extrapolation3d
 from nsfds3.utils import Hdf5Wrapper, misc
+from nsfds3.utils import files as misc_files
 from nsfds3.utils.fdutils import fd_coefficients
 
 
@@ -2009,6 +2010,95 @@ class SeveralSolvers(unittest.TestCase):
                         np.testing.assert_allclose(acoustic_pressure(solver), alone[index], atol=1e-8)
 
 
+class SilentErrors(unittest.TestCase):
+    """A mistake in the configuration must not give another simulation without any message."""
+
+    GRID = '[geometry]\nshape=(48, 48)\nsteps=(0.01, 0.01)\nbc=WWWW\n'
+    TWO = '[sources]\norigin=((12, 12), (36, 36))\nS0=(1., 2.)\n'
+
+    def geometry(self, x, name='geo_silent.py'):
+        directory = tempfile.mkdtemp(dir=_HOME.name)
+        (pathlib.Path(directory) / name).write_text('import numpy as np\nfrom nsfds3.cpgrid import Obstacle\n'
+            f'def boxes(shape): return [Obstacle(({x}, 18), (12, 12), env=shape)]\ndef signal(t): return {x} * np.sin(t)\n')
+        return directory
+
+    def test_evolutions_keep_their_source(self):
+        src = make_cfg(self.GRID + self.TWO + 'evolution=(None, 2000.)\n').src
+        self.assertEqual([[s.origin for s in x] for x in (src.ics, src.tes)], [[(12, 12)], [(36, 36)]])
+
+    def test_evolution_given_alone(self):
+        for value in ('2000.', "'signal'", "('explosion', 100.)"):
+            cfg = make_cfg(f"{self.GRID}file='geo_silent.py'\n{self.TWO}evolution={value}\n", self.geometry(18))
+            self.assertEqual((len(cfg.src.tes), len(cfg.src.ics)), (2, 0))
+
+    def test_functions_not_found(self):
+        for text in (self.GRID + "file='geo_silent.py'\n" + self.TWO + "evolution=('sgnal', 'signal')\n", self.GRID + "file='geo_silent.py'\nname='boxs'\n",
+                     self.GRID + "file='geo_silent.py'\ncurvname='curv'\n", self.GRID + "file='absent.py'\nname='boxes'\n", self.GRID + 'name=boxs\n'):
+            with self.subTest(text), self.assertRaisesRegex(ValueError, 'not found'):
+                make_cfg(text, self.geometry(18))
+        with self.assertRaisesRegex(ValueError, 'evolution'):
+            make_cfg(self.GRID + self.TWO + 'evolution=({}, 2.)\n')
+
+    def test_files_with_the_same_name(self):
+        """The functions are those of the file of each configuration, also once saved."""
+        text = self.GRID + "file='geo_silent.py'\nname='boxes'\n[files]\noverwrite=True\n[solver]\nnt=2\nns=1\n[sources]\norigin=((5, 5), )\nevolution=('signal', )\n"
+        directories = [self.geometry(x) for x in (18, 20)]
+        cfgs = [make_cfg(text, d) for d in directories]
+        self.assertEqual([c.geo.obstacles[0].origin[0] for c in cfgs], [18, 20])
+        for x, directory, cfg in zip((18, 20), directories, cfgs):
+            FDTD(cfg, build_mesh(cfg), quiet=True).run()        # The first file is not the last one that has been loaded
+            again = make_cfg(text, directory)
+            self.assertTrue(again.has_grid_backup)
+            saved, _ = misc_files.get_objects(again.files.directory, again.files.name)
+            self.assertAlmostEqual(saved.src.evolution[0](np.pi / 2), x)
+
+    def test_modified_file(self):
+        directory = self.geometry(18)
+        text = self.GRID + "file='geo_silent.py'\nname='boxes'\n"
+        self.assertEqual(make_cfg(text, directory).geo.obstacles[0].origin[0], 18)
+        path = pathlib.Path(directory) / 'geo_silent.py'
+        path.write_text(path.read_text().replace('18, 18', '20, 18'))
+        self.assertEqual(make_cfg(text, directory).geo.obstacles[0].origin[0], 20)
+
+    def test_file_with_the_name_of_a_library(self):
+        directory = self.geometry(18, 'json.py')
+        self.assertEqual(len(make_cfg(self.GRID + "file='json.py'\nname='boxes'\n", directory).geo.obstacles), 1)
+        self.assertTrue(hasattr(sys.modules.get('json', importlib.import_module('json')), 'loads'))
+
+    def test_unknown_options(self):
+        for text, message in (('[solver]\nviscous flux=False\n', 'viscous fluxes'), ('[solvers]\nnt=10\n', 'Did you mean `solver`'), ('[flow]\nabcd=1\n', 'one of')):
+            with self.subTest(text), self.assertRaisesRegex(ValueError, message):
+                make_cfg(self.GRID + text)
+        # Options of the previous versions, or without value
+        make_cfg(self.GRID + '[solver]\nmp=True\n[sources]\ntype=gaussian\n[flow]\ntype=None\n')
+
+    def test_written_options_are_known(self):
+        cfg = make_cfg(self.GRID + self.TWO + 'evolution=(None, 2000.)\n')
+        path = pathlib.Path(tempfile.mkdtemp(dir=_HOME.name)) / 'written.conf'
+        cfg.write(path)
+        new = CfgSetup(path)
+        self.assertEqual((new.src.evolution, new.src.on), ((None, 2000.), (True, True)))
+
+    def test_load_another_file(self):
+        cfg = make_cfg(self.GRID + '[solver]\ncfl=0.3\nviscous fluxes=False\n')
+        other = make_cfg(self.GRID, name='other.conf')
+        cfg.load(other.path / other.cfgfile)
+        self.assertEqual((cfg.sol.cfl, cfg.sol.vsc), (0.5, True))
+
+    def test_sources_off(self):
+        self.assertEqual(len(make_cfg(self.GRID + self.TWO).src), 2)
+        self.assertEqual(len(make_cfg(self.GRID + self.TWO + 'on=False\n').src), 0)
+        with self.assertWarnsRegex(UserWarning, 'are off'):
+            self.assertEqual(len(make_cfg(self.GRID + self.TWO + 'on=(True, )\n').src), 1)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            make_cfg(self.GRID + self.TWO + 'on=(True, False)\n')
+
+    def test_source_in_an_obstacle(self):
+        with self.assertWarnsRegex(UserWarning, 'in an obstacle'):
+            make_cfg(self.GRID + 'obstacles=[((8, 8), (12, 12))]\n' + self.TWO)
+
+
 class GridBackup(unittest.TestCase):
     """The grid of a previous run is only used if it is still the right one."""
 
@@ -2910,7 +3000,7 @@ class StratifiedAtmosphere(unittest.TestCase):
     def test_window(self):
         """A domain that follows the wave must give the solution of a fixed and wider domain."""
         source = 'on=True\ntype=gaussian\norigin=(40, 0)\nS0=100.\nBx=1500.\nBy=1500.\nBz=1500.\nevolution=(("explosion", 0.1), )\n'
-        probes = 'on=True\nlocations=((90, 0), (110, 10))\n'
+        probes = 'locations=((90, 0), (110, 10))\n'
         text = self.PROFILES + self.WIND.replace('0., 0.', '0., 5.')
         wide = self.fdtd((260, 60), bc='AAWA', atmosphere=text, sources=source, probes=probes, nt=320)
         moving = self.fdtd((120, 60), bc='AAWA', atmosphere=text + 'window velocity=330.\nwindow start=30.\n', sources=source, probes=probes, nt=320)
@@ -2934,7 +3024,7 @@ class StratifiedAtmosphere(unittest.TestCase):
     def test_saved(self):
         """Files contain the acoustic pressure, and what is needed to normalise it."""
         source = 'on=True\ntype=pulse\norigin=(30, 20)\nS0=10.\nBx=1500.\nBy=1500.\nBz=1500.\n'
-        fdtd = self.fdtd(sources=source, nt=40, probes='on=True\nlocations=((30, 0), )\n')
+        fdtd = self.fdtd(sources=source, nt=40, probes='locations=((30, 0), )\n')
         with Hdf5Wrapper(fdtd.cfg.files.data_path) as data:
             np.testing.assert_allclose(data.get(view='p', iteration=40).T, self.pressure(fdtd), atol=1e-7)
             np.testing.assert_allclose(data.get(view='phi', iteration=40).T, self.pressure(fdtd) / np.sqrt(fdtd.atmosphere.base['r']), atol=1e-6)
