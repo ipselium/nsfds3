@@ -208,7 +208,7 @@ The value with 8 points was obtained with nsfds3, the others with the prototype.
 
 **Stability.** A small noise decreases around all the shapes, with sharp edges, inner corners and holes: during 3,000 time steps without viscosity, and 1,000 with it.
 
-**Cost.** An iteration takes about 10 % longer for a sphere in 100 x 100 x 100 points without viscosity, on 4 cores. The share of the walls is larger in small grids: 45 % in 52 x 52 x 52 points.
+**Cost.** An iteration takes 10 to 13 % longer for a sphere or a rounded box in 100 x 100 x 100 points without viscosity, and 17 to 28 % with it, on 1 or 4 cores. The share of the walls is larger in small grids: 45 % in 52 x 52 x 52 points.
 
 
 .. _viscous_walls:
@@ -431,8 +431,8 @@ the pressure on the moving wall, to about 2 % of the wave amplitude at most on t
 work is 1.7 to 2.8 times larger at the end. This gap decreases when the grid is 1.5 times finer. The increase itself is then smaller by about one third for the sphere, so a part of it is
 numerical, and does not decrease for the two boxes.
 
-**Cost.** An iteration takes 10 to 30 % longer than without obstacle for a sphere or a box of 30 points in 100 x 100 x 100 points on 4 cores, and about 40 % on one core. It was measured on a computer
-busy with other calculations: this value is not accurate.
+**Cost.** For a sphere or a rounded box of about 30 points in 100 x 100 x 100 points, an iteration takes about 30 % longer than without obstacle without viscosity (26 to 34 %), and about 40 % longer
+with it (31 to 44 %), on 1 or 4 cores. The same obstacles, fixed, take 10 to 13 % and 17 to 28 %.
 
 
 Choice of the method
