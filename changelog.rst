@@ -2,8 +2,12 @@ Changelog
 =========
 
 
-Next version
-------------
+1.3.1 (2026-12-27)
+------------------
+
+Changes
+~~~~~~~
+- libfds >= 1.3.1 is required.
 
 Fix
 ~~~

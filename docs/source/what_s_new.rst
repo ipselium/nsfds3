@@ -2,6 +2,18 @@
 What's new?
 ===========
 
+Version 1.3.1
+=============
+
+**nsfds3** 1.3.1 requires **libfds** >= 1.3.1.
+
+.. warning::
+   Simulations **without viscosity** in which an obstacle of the option `obstacles`, or of a python file, reaches an absorbing side (`A`) should be run again:
+   the pressure could grow without limit where the walls of the obstacle meet this side, in 2d and in 3d.
+   The absorbing zone now also acts on these walls.
+
+   Other simulations do not change: with viscosity, or without obstacle against an absorbing side.
+
 Version 1.3.0
 =============
 
